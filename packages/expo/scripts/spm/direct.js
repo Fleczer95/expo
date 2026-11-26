@@ -676,4 +676,5 @@ module.exports = {
   headersStandInsOf,
   rnLibraryLinks,
   rnLibraryPlaceholdersOf,
+  writeIfChanged,
 };
