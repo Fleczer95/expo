@@ -107,6 +107,7 @@ const {
   emitSourceManifestPackage,
 } = require('./manifests');
 const { readPrebuiltMetadata } = require('./metadata');
+const { linkPatchedPackages } = require('./patched-packages');
 const { readPodspecFacts } = require('./podspec');
 const { scriptPhasesForModules } = require('./script-phases');
 
@@ -811,7 +812,7 @@ function linkGeneratedCompanions(
 
 /**
  * The entry of `productName` in the spm.config.json at `moduleRoot`, or null when there is
- * none to read: the companion is then left out, as it is without one.
+ * none to read.
  */
 function spmConfigProduct(moduleRoot, productName) {
   try {
@@ -1364,6 +1365,13 @@ module.exports = function expoSpmPlugin(context) {
   if (unsupported != null) {
     throw unsupported;
   }
+  const patched = linkPatchedPackages(
+    sourceModules.emitted.map(({ identity }) => ({
+      packageName: identity.packageName,
+      spmPackages: spmConfigProduct(identity.moduleRoot, identity.productName)?.spmPackages ?? [],
+    })),
+    outDir
+  );
 
   // ExpoModulesProvider.swift — the module registry. Written to a stable path and
   // returned in `generatedSources`; the APP target must compile it (add it to the app's
@@ -1424,8 +1432,8 @@ module.exports = function expoSpmPlugin(context) {
   }
 
   return {
-    packageDependencies: summary.packageDependencies,
-    productDependencies: summary.productDependencies,
+    packageDependencies: [...summary.packageDependencies, ...patched.packageDependencies],
+    productDependencies: [...summary.productDependencies, ...patched.productDependencies],
     generatedSources,
     flavoredFrameworks,
     watchPaths: watchPaths(identities, appTarget),
