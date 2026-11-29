@@ -476,7 +476,7 @@ open class JavaScriptRuntime: Equatable, Identifiable, @unchecked Sendable {
         """
       ).getFunction()
     }
-    let klassValue = try withCached(CacheKeys.classFactory, makeFactory) { (factory: borrowing JavaScriptFunction) in
+    let klassValue = try withCachedFunction(.classFactory, makeFactory) { (factory: borrowing JavaScriptFunction) in
       return try factory.call(arguments: name)
     }
     let klassObject = klassValue.getObject()
@@ -628,7 +628,7 @@ open class JavaScriptRuntime: Equatable, Identifiable, @unchecked Sendable {
       if let name {
         expo.createHostFunction(pointee, name, closure)
       } else {
-        expo.createHostFunction(pointee, JavaScriptPropNameID.cached(self, "").pointee, closure)
+        expo.createHostFunction(pointee, commonValues.emptyPropName.pointee, closure)
       }
     return JavaScriptFunction(self, hostFunction)
   }
