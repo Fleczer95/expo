@@ -966,13 +966,13 @@ struct JavaScriptRuntimeTests {
   func `host function writes its result into the slot`() throws {
     let fn = runtime.createFunction("add") {
       (
-        this: borrowing JavaScriptUnownedValue,
+        this: borrowing JavaScriptBorrowedValue,
         arguments: consuming JavaScriptValuesBuffer,
         result: borrowing JavaScriptValue.Slot,
         runtime: borrowing JavaScriptRuntime
       ) in
-      let a = try Int.decode(arguments.unownedValue(at: 0), in: runtime)
-      let b = try Int.decode(arguments.unownedValue(at: 1), in: runtime)
+      let a = try Int.decode(arguments.borrowedValue(at: 0), in: runtime)
+      let b = try Int.decode(arguments.borrowedValue(at: 1), in: runtime)
       try Int.encode(a + b, into: result, in: runtime)
     }
     runtime.global().setProperty("add", value: fn.asValue())
@@ -985,17 +985,17 @@ struct JavaScriptRuntimeTests {
     let object = runtime.createObject()
     object.setProperty("greet") {
       (
-        this: borrowing JavaScriptUnownedValue,
+        this: borrowing JavaScriptBorrowedValue,
         arguments: consuming JavaScriptValuesBuffer,
         result: borrowing JavaScriptValue.Slot,
         runtime: borrowing JavaScriptRuntime
       ) in
-      let name = try String.decode(arguments.unownedValue(at: 0), in: runtime)
+      let name = try String.decode(arguments.borrowedValue(at: 0), in: runtime)
       try String.encode("hello \(name)", into: result, in: runtime)
     }
     object.setProperty("pair") {
       (
-        this: borrowing JavaScriptUnownedValue,
+        this: borrowing JavaScriptBorrowedValue,
         arguments: consuming JavaScriptValuesBuffer,
         result: borrowing JavaScriptValue.Slot,
         runtime: borrowing JavaScriptRuntime
@@ -1014,7 +1014,7 @@ struct JavaScriptRuntimeTests {
   func `host function that writes nothing returns undefined`() throws {
     let fn = runtime.createFunction("nothing") {
       (
-        this: borrowing JavaScriptUnownedValue,
+        this: borrowing JavaScriptBorrowedValue,
         arguments: consuming JavaScriptValuesBuffer,
         result: borrowing JavaScriptValue.Slot,
         runtime: borrowing JavaScriptRuntime
@@ -1029,7 +1029,7 @@ struct JavaScriptRuntimeTests {
   func `throwing host function with a result slot propagates error to JavaScript`() throws {
     let fn = runtime.createFunction("unsafe") {
       (
-        this: borrowing JavaScriptUnownedValue,
+        this: borrowing JavaScriptBorrowedValue,
         arguments: consuming JavaScriptValuesBuffer,
         result: borrowing JavaScriptValue.Slot,
         runtime: borrowing JavaScriptRuntime
