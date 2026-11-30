@@ -538,7 +538,218 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
   }
 }
 
-// MARK: - Pending JSI error box
+// MARK: - Single-owner promise settler
+
+/// Single-owner settler used by `JavaScriptRuntime.createAsyncFunction` and `Task.encode`, where
+/// the JS promise object is returned directly to JS (no `asValue()` clone) and no Swift caller
+/// holds a `JavaScriptPromise`. Conforms to `LongLivedObject` directly and deregisters immediately
+/// on settlement, avoiding a second `deinit` release hop and a separate state allocation.
+///
+/// Invariant: each caller must invoke at most one settlement method (`resolve`, `reject`, or
+/// `rejectSynchronously`) on a given instance. `finish(in:)` relies on that invariant to deregister
+/// from `longLivedObjects` without taking `promiseStateLock` or setting `_isReleased = true`, so a
+/// second off-thread settlement call after `finish(in:)` would track a handle on an unregistered
+/// settler that `allowRelease()` would never sweep.
+///
+/// Trade-off: if the host scheduler drops a queued `createAsyncFunction` task after a JS error while
+/// the runtime remains alive (for example React's `clearQueues()`), this settler stays registered in
+/// `longLivedObjects` until runtime teardown, where `longLivedObjects.clear()` sweeps it safely.
+@JavaScriptActor
+internal final class PromiseSettler: LongLivedObject, @unchecked Sendable {
+  private nonisolated let scheduler: JavaScriptRuntime.Scheduler
+  private nonisolated let runtimeHandle: JavaScriptRuntimeHandle
+  private nonisolated(unsafe) var resolveFunction: facebook.jsi.Value = .undefined()
+  private nonisolated(unsafe) var rejectFunction: facebook.jsi.Value = .undefined()
+  private nonisolated(unsafe) var _pendingValue: JavaScriptValue.Ref?
+  private nonisolated(unsafe) var _pendingError: PendingJSIError?
+  private nonisolated(unsafe) var _isReleased = false
+
+  internal init(in runtime: borrowing JavaScriptRuntime) {
+    self.scheduler = runtime.scheduler
+    self.runtimeHandle = runtime.handle
+  }
+
+  private nonisolated func trackPendingValue(_ ref: JavaScriptValue.Ref) -> Bool {
+    return scheduler.promiseStateLock.withLock {
+      guard !_isReleased, _pendingValue == nil else {
+        return false
+      }
+      _pendingValue = ref
+      return true
+    }
+  }
+
+  private nonisolated func untrackPendingValue(_ ref: JavaScriptValue.Ref) {
+    let target = UInt(bitPattern: Unmanaged.passUnretained(ref).toOpaque())
+    scheduler.promiseStateLock.withLock {
+      if let pending = _pendingValue,
+        UInt(bitPattern: Unmanaged.passUnretained(pending).toOpaque()) == target
+      {
+        _pendingValue = nil
+      }
+    }
+  }
+
+  private nonisolated func trackPendingError(_ error: PendingJSIError) -> Bool {
+    return scheduler.promiseStateLock.withLock {
+      guard !_isReleased, _pendingError == nil else {
+        return false
+      }
+      _pendingError = error
+      return true
+    }
+  }
+
+  private nonisolated func untrackPendingError(_ error: PendingJSIError) {
+    scheduler.promiseStateLock.withLock {
+      if _pendingError === error {
+        _pendingError = nil
+      }
+    }
+  }
+
+  internal func allowRelease() {
+    resolveFunction = .undefined()
+    rejectFunction = .undefined()
+    let (pendingValue, pendingError): (JavaScriptValue.Ref?, PendingJSIError?) = scheduler.promiseStateLock.withLock {
+      _isReleased = true
+      let value = _pendingValue
+      _pendingValue = nil
+      let error = _pendingError
+      _pendingError = nil
+      return (value, error)
+    }
+    pendingValue?.release()
+    pendingError?.release()
+  }
+
+  internal func createPromise(in runtime: borrowing JavaScriptRuntime) throws -> JavaScriptValue {
+    var promiseValue = facebook.jsi.Value.undefined()
+    var resolveValue = facebook.jsi.Value.undefined()
+    var rejectValue = facebook.jsi.Value.undefined()
+    try runtime.createDeferredPromiseTriple(
+      promiseOut: &promiseValue,
+      resolveOut: &resolveValue,
+      rejectOut: &rejectValue
+    )
+    resolveFunction = resolveValue
+    rejectFunction = rejectValue
+    return JavaScriptValue(runtimeHandle, promiseValue)
+  }
+
+  internal func register(in runtime: borrowing JavaScriptRuntime) {
+    runtime.longLivedObjects.add(self)
+  }
+
+  internal func rejectSynchronously(_ error: any Error, in runtime: JavaScriptRuntime) {
+    let rejecter = expo.takeJSIValue(&rejectFunction)
+    resolveFunction = .undefined()
+    invokePromiseRejecter(rejecter: rejecter, error: error, in: runtime)
+  }
+
+  internal nonisolated func resolve(_ value: consuming JavaScriptValue) {
+    guard scheduler.mayBeAlive else {
+      return
+    }
+    if scheduler.isOnJavaScriptThread() {
+      JavaScriptActor.assumeIsolated {
+        guard let runtime = runtimeHandle.runtime else {
+          return
+        }
+        settleResolve(value, in: runtime)
+      }
+      return
+    }
+    let needsTracking = value.hasEngineHandle
+    let valueRef = value.ref()
+    if needsTracking && !trackPendingValue(valueRef) {
+      return
+    }
+    scheduler.schedule(priority: .immediate) { [self] runtime in
+      if needsTracking {
+        self.untrackPendingValue(valueRef)
+      }
+      let taken = valueRef.take() ?? .undefined()
+      self.settleResolve(taken, in: runtime)
+    }
+  }
+
+  internal nonisolated func resolve<V: JavaScriptEncodable>(_ value: sending V) {
+    guard scheduler.mayBeAlive else {
+      return
+    }
+    scheduler.runOrSchedule(priority: .immediate) { [self] runtime in
+      guard !self.resolveFunction.isUndefined() else {
+        self.finish(in: runtime)
+        return
+      }
+      let resolver = expo.takeJSIValue(&self.resolveFunction)
+      let rejecter = expo.takeJSIValue(&self.rejectFunction)
+      self.finish(in: runtime)
+      do {
+        let encoded = try V.encode(value, in: runtime)
+        invokePromiseResolver(resolver: resolver, rejecter: rejecter, argument: encoded.pointee, in: runtime)
+      } catch {
+        invokePromiseRejecter(rejecter: rejecter, error: error, in: runtime)
+      }
+    }
+  }
+
+  internal nonisolated func reject(_ error: any Error) {
+    guard scheduler.mayBeAlive else {
+      return
+    }
+    if scheduler.isOnJavaScriptThread() {
+      JavaScriptActor.assumeIsolated {
+        guard let runtime = runtimeHandle.runtime else {
+          return
+        }
+        let rejecter = expo.takeJSIValue(&rejectFunction)
+        finish(in: runtime)
+        invokePromiseRejecter(rejecter: rejecter, error: error, in: runtime)
+      }
+      return
+    }
+    if let pendingError = PendingJSIError.wrapIfNeeded(error) {
+      guard trackPendingError(pendingError) else {
+        return
+      }
+      scheduler.schedule(priority: .immediate) { [self] runtime in
+        self.untrackPendingError(pendingError)
+        let rejecter = expo.takeJSIValue(&self.rejectFunction)
+        self.finish(in: runtime)
+        guard let error = pendingError.take() else {
+          return
+        }
+        invokePromiseRejecter(rejecter: rejecter, error: error, in: runtime)
+      }
+      return
+    }
+    scheduler.schedule(priority: .immediate) { [self] runtime in
+      let rejecter = expo.takeJSIValue(&self.rejectFunction)
+      self.finish(in: runtime)
+      invokePromiseRejecter(rejecter: rejecter, error: error, in: runtime)
+    }
+  }
+
+  private func settleResolve(_ argument: borrowing JavaScriptValue, in runtime: JavaScriptRuntime) {
+    assert(argument.belongs(to: runtime), "Cannot resolve a promise with a value belonging to a different runtime")
+    guard !resolveFunction.isUndefined() else {
+      finish(in: runtime)
+      return
+    }
+    let resolver = expo.takeJSIValue(&resolveFunction)
+    let rejecter = expo.takeJSIValue(&rejectFunction)
+    finish(in: runtime)
+    invokePromiseResolver(resolver: resolver, rejecter: rejecter, argument: argument.pointee, in: runtime)
+  }
+
+  private func finish(in runtime: JavaScriptRuntime) {
+    resolveFunction = .undefined()
+    rejectFunction = .undefined()
+    runtime.longLivedObjects.remove(self)
+  }
+}
 
 /// Holds a JSI-owning error (`JavaScriptError` or `expo.CppError`) behind a lock while a promise
 /// rejection is queued on the scheduler, so runtime teardown can release the underlying `jsi::JSError`
