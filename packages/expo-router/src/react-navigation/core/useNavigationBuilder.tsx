@@ -376,6 +376,26 @@ export function useNavigationBuilder<
       ? completeState
       : { ...completeState, routeNames };
   }, [committedState, routeNamesKey, router, replacementKey, routeNode]);
+  // The blocked route that a navigation action opens, with the route that takes its place.
+  const getBlockedNavigation = (action: NavigationAction) => {
+    const name = getNavigationRouteName(action);
+    return name !== undefined && !routeNames.includes(name) && replacements?.has(name)
+      ? { replacement: replacements.get(name) }
+      : undefined;
+  };
+  // A preload of a blocked route, or a navigation to a blocked route without `redirectTo`.
+  const isRejectedAction = (action: NavigationAction) => {
+    const blockedNavigation = getBlockedNavigation(action);
+    return (
+      blockedNavigation !== undefined &&
+      (action.type === 'PRELOAD' || !blockedNavigation.replacement?.redirect)
+    );
+  };
+  // A rejected action does not focus this navigator in its parent.
+  const shouldActionChangeFocus = useLatestCallback(
+    (action: NavigationAction) =>
+      !isRejectedAction(action) && (router.shouldActionChangeFocus?.(action) ?? false)
+  );
   const reduce = useLatestCallback<RouterRegistryEntry['reduce']>((registryState, action) => {
     const config = { routeNames, routeGetIdList };
     // The registry stores states from different router types; this entry only receives its own state key.
@@ -400,22 +420,19 @@ export function useNavigationBuilder<
       }
     }
 
-    const blockedRouteName = getNavigationRouteName(action);
-    if (
-      blockedRouteName === undefined ||
-      routeNames.includes(blockedRouteName) ||
-      !replacements?.has(blockedRouteName)
-    ) {
+    const blockedNavigation = getBlockedNavigation(action);
+    if (!blockedNavigation) {
       return router.getStateForAction(current, action, config);
     }
-    const blockedReplacement = replacements.get(blockedRouteName);
-    if (action.type === 'PRELOAD' || !blockedReplacement) {
+    const blockedReplacement = blockedNavigation.replacement;
+    // `isRejectedAction` is true without a replacement; the check also narrows the type.
+    if (isRejectedAction(action) || !blockedReplacement) {
       // Handled with no change, so a parent navigator does not take the action and show the
       // blocked route.
       return { state: current, affectedRouteKey: current.routes[current.index]?.key };
     }
-    // The same kind of navigation runs on the replacement. The nested state and the path of the
-    // blocked route do not apply to it. The action names a route, so its payload is an object.
+    // The same kind of navigation runs on the `redirectTo` route. The nested state and the path of
+    // the blocked route do not apply to it. The action names a route, so its payload is an object.
     const {
       state: _blockedState,
       path: _blockedPath,
@@ -503,14 +520,14 @@ export function useNavigationBuilder<
   const registryEntry = React.useMemo<RouterRegistryEntry>(
     () => ({
       reduce,
-      shouldActionChangeFocus: router.shouldActionChangeFocus,
+      shouldActionChangeFocus,
       getStateForRouteFocus: (registryState, routeKey) =>
         router.getStateForRouteFocus(registryState as State, routeKey),
       getBrowserHistoryForRouteFocus: (previous, next, childAction) =>
         router.getBrowserHistoryForRouteFocus?.(previous as State, next as State, childAction),
       routeNode: routeNode ?? undefined,
     }),
-    [reduce, routeNode, router]
+    [reduce, routeNode, router, shouldActionChangeFocus]
   );
 
   useRegisterRouter(committedState.key, registryEntry);
