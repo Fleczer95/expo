@@ -111,6 +111,7 @@ const { readPrebuiltMetadata } = require('./metadata');
 const { readPodspecFacts } = require('./podspec');
 const { scriptPhasesForModules } = require('./script-phases');
 const { updatesNativeDebug } = require('./settings-packages');
+const { guardSQLiteProperties } = require('./sqlite-guard');
 
 const CORE_POD = 'ExpoModulesCore';
 const CORE_PACKAGE = 'expo-modules-core';
@@ -1215,6 +1216,7 @@ module.exports = function expoSpmPlugin(context) {
     podfileProperties: autolinkGate.podfileProperties,
     autolinkedPackages: autolinkGate.autolinkedPackages,
   };
+  guardSQLiteProperties(settingsInputs);
   const outDir = path.join(outputDir, 'expo');
   // The old contract generated mutable binaryTarget packages here. They are
   // invalid under automatic configuration selection and must never survive a
