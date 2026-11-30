@@ -1039,4 +1039,5 @@ module.exports = {
   emitSourceManifestPackage,
   emitPureSwiftSourcePackage,
   emitExpoModulesJSIHeadersPackage,
+  escapeSwiftString,
 };
