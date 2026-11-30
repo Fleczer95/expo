@@ -1,0 +1,19 @@
+{
+  "$schema": "../../tools/src/prebuilds/schemas/spm.config.schema.json",
+  "products": [
+    {
+      "name": "ExpoAppIntents",
+      "podName": "ExpoAppIntents",
+      "sourceOnly": true,
+      "platforms": ["iOS(\"16.4\")"],
+      "externalDependencies": ["@expo/ui/ExpoUI"],
+      "targets": [
+        {
+          "type": "swift",
+          "name": "ExpoAppIntents",
+          "path": "ios"
+        }
+      ]
+    }
+  ]
+}
