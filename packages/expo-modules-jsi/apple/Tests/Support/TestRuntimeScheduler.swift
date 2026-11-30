@@ -218,19 +218,22 @@ final class ReleasableTestRuntime: @unchecked Sendable {
   private var owningRuntime: JavaScriptRuntime?
   private(set) var runtime: JavaScriptRuntime?
 
+  /// - `schedulerPointer`: opaque pointer passed to `dispatch`. Defaults to `scheduler.opaquePointer`.
   /// - `dispatch`: the host dispatch function the runtime gets. Pass ``dropOnTestRuntime`` to check what
   ///   happens when the host drops tasks.
   init(
+    schedulerPointer: UnsafeMutableRawPointer? = nil,
     dispatch: @convention(c) (UnsafeMutableRawPointer?, Int32, @escaping @convention(block) () -> Void) -> Void =
       scheduleOnTestRuntime
   ) async {
+    let pointerBox = UncheckedSendable(value: schedulerPointer)
     let runtimes = await scheduler.run { [scheduler] in
       let owningRuntime = JavaScriptRuntime()
       scheduler.drainMicrotasksAfterEachOperation(of: owningRuntime)
       let runtime = owningRuntime.withUnsafePointee { runtimePointer in
         JavaScriptRuntime(
           unsafePointer: runtimePointer,
-          scheduler: scheduler.opaquePointer,
+          scheduler: pointerBox.value ?? scheduler.opaquePointer,
           dispatch: unsafeBitCast(dispatch, to: UnsafeRawPointer.self)
         )
       }
@@ -349,4 +352,71 @@ let scheduleOnTestRuntimeCounting:
   ) -> Void = { schedulerPointer, priority, callback in
     testDispatchCounter.increment()
     scheduleOnTestRuntime(schedulerPointer, priority, callback)
+  }
+
+/// Captures scheduled host tasks without running them, so a test can destroy the owning runtime
+/// before dropping the queued closures (the reload / dying-scheduler UAF scenario), or flush them
+/// manually on the JavaScript thread at a chosen point.
+final class HeldTaskScheduler: @unchecked Sendable {
+  private let condition = NSCondition()
+  private var tasks: [@convention(block) () -> Void] = []
+
+  var opaquePointer: UnsafeMutableRawPointer {
+    Unmanaged.passUnretained(self).toOpaque()
+  }
+
+  var count: Int {
+    condition.lock()
+    defer { condition.unlock() }
+    return tasks.count
+  }
+
+  fileprivate func append(_ task: @escaping @convention(block) () -> Void) {
+    condition.lock()
+    tasks.append(task)
+    condition.broadcast()
+    condition.unlock()
+  }
+
+  /// Blocks the calling thread until at least `target` tasks are held.
+  func waitUntilCount(_ target: Int) {
+    condition.lock()
+    while tasks.count < target {
+      condition.wait()
+    }
+    condition.unlock()
+  }
+
+  /// Runs and removes all currently held tasks on the calling thread.
+  func runAll() {
+    condition.lock()
+    let drained = tasks
+    tasks.removeAll()
+    condition.unlock()
+    for task in drained {
+      task()
+    }
+  }
+
+  /// Drops all held tasks without running them.
+  func dropAll() {
+    condition.lock()
+    let drained = tasks
+    tasks.removeAll()
+    condition.unlock()
+    _ = consume drained
+  }
+}
+
+/// A host dispatch function that retains every task in the ``HeldTaskScheduler`` passed as
+/// `schedulerPointer` without executing it.
+let holdOnTestRuntime:
+  @convention(c) (
+    UnsafeMutableRawPointer?, Int32, @escaping @convention(block) () -> Void
+  ) -> Void = { schedulerPointer, _, callback in
+    guard let schedulerPointer else {
+      return
+    }
+    let holder = Unmanaged<HeldTaskScheduler>.fromOpaque(schedulerPointer).takeUnretainedValue()
+    holder.append(callback)
   }

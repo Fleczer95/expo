@@ -55,6 +55,9 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
     /// async scheduler, avoiding an array allocation on the normal single-resolve path.
     nonisolated(unsafe) private var _pendingResolveValue: JavaScriptValue.Ref?
     nonisolated(unsafe) private var _overflowPendingResolveValues: [JavaScriptValue.Ref]?
+    /// JSI-owning errors (`JavaScriptError` / `expo.CppError`) queued by `reject(_:)` on an async
+    /// scheduler, released on teardown if the runtime goes away before the scheduled task runs.
+    nonisolated(unsafe) private var _pendingRejectErrors: [PendingJSIError]?
     nonisolated(unsafe) private var _isDeferred: Bool
     nonisolated(unsafe) private var _isReleased = false
 
@@ -118,6 +121,26 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
       }
     }
 
+    nonisolated func trackPendingRejectError(_ error: PendingJSIError) -> Bool {
+      return stateLock.withLock {
+        guard !_isReleased else {
+          return false
+        }
+        if _pendingRejectErrors != nil {
+          _pendingRejectErrors!.append(error)
+        } else {
+          _pendingRejectErrors = [error]
+        }
+        return true
+      }
+    }
+
+    nonisolated func untrackPendingRejectError(_ error: PendingJSIError) {
+      stateLock.withLock {
+        _pendingRejectErrors?.removeAll { $0 === error }
+      }
+    }
+
     func allowRelease() {
       object = nil
       resolveFunction = nil
@@ -125,9 +148,9 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
       settledValue?.handOut.release()
       settledValue?.kept.release()
       settledValue = nil
-      let (deferredPromise, pendingValue, overflowValues):
+      let (deferredPromise, pendingValue, overflowValues, pendingErrors):
         (
-          DeferredPromise?, JavaScriptValue.Ref?, [JavaScriptValue.Ref]?
+          DeferredPromise?, JavaScriptValue.Ref?, [JavaScriptValue.Ref]?, [PendingJSIError]?
         ) = stateLock.withLock {
           _isReleased = true
           _isDeferred = false
@@ -137,12 +160,19 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
           _pendingResolveValue = nil
           let overflow = _overflowPendingResolveValues
           _overflowPendingResolveValues = nil
-          return (deferred, pending, overflow)
+          let errors = _pendingRejectErrors
+          _pendingRejectErrors = nil
+          return (deferred, pending, overflow, errors)
         }
       pendingValue?.release()
       if let overflowValues {
         for ref in overflowValues {
           ref.release()
+        }
+      }
+      if let pendingErrors {
+        for error in pendingErrors {
+          error.release()
         }
       }
       deferredPromise?.releaseOnTeardown()
@@ -265,7 +295,12 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
         }
         longLivedState.markSettled()
         do {
-          _ = try resolver.getFunction().call(argument: pending.take()!)
+          let resolvedValue = pending.take()!
+          assert(
+            resolvedValue.belongs(to: runtime),
+            "Cannot resolve a promise with a value belonging to a different runtime"
+          )
+          _ = try resolver.getFunction().call(argument: resolvedValue)
           longLivedState.rejectFunction = nil
         } catch {
           let errorValue = JavaScriptError.from(error, in: runtime).toValue()
@@ -275,13 +310,16 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
       }
       return
     }
+    let needsTracking = value.hasEngineHandle
     let ref = value.ref()
-    guard longLivedState.trackPendingResolveValue(ref) else {
+    if needsTracking && !longLivedState.trackPendingResolveValue(ref) {
       return
     }
     // `resolve` is not isolated, so make sure to jump to JS thread.
     scheduler.schedule(priority: .immediate) { [longLivedState] runtime in
-      longLivedState.untrackPendingResolveValue(ref)
+      if needsTracking {
+        longLivedState.untrackPendingResolveValue(ref)
+      }
       // If the promise is already settled or released, drop the value on the JS thread and return.
       guard let resolver = longLivedState.resolveFunction.take() else {
         ref.release()
@@ -292,6 +330,10 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
         // Call the actual resolver. If `await()` has installed the `then` callbacks, they forward
         // the settlement to `deferredPromise`.
         let resolvedValue: JavaScriptValue = try ref.take()
+        assert(
+          resolvedValue.belongs(to: runtime),
+          "Cannot resolve a promise with a value belonging to a different runtime"
+        )
         _ = try resolver.getFunction().call(argument: resolvedValue)
 
         // The rejecter can't be called anymore. The state stays registered so it keeps owning the
@@ -388,6 +430,41 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
     guard scheduler.mayBeAlive else {
       return
     }
+    if !scheduler.supportsAsyncScheduling {
+      let longLivedState = self.longLivedState
+      _ = scheduler.runIfSync { runtime in
+        guard let rejecter = longLivedState.rejectFunction.take() else {
+          return
+        }
+        longLivedState.markSettled()
+        let errorValue = JavaScriptError.from(error, in: runtime).toValue()
+        _ = try? rejecter.getFunction().call(argument: errorValue)
+        longLivedState.resolveFunction = nil
+      }
+      return
+    }
+
+    if let pendingError = PendingJSIError.wrapIfNeeded(error) {
+      guard longLivedState.trackPendingRejectError(pendingError) else {
+        return
+      }
+      scheduler.schedule(priority: .immediate) { [longLivedState] runtime in
+        longLivedState.untrackPendingRejectError(pendingError)
+        guard let rejecter = longLivedState.rejectFunction.take() else {
+          pendingError.release()
+          return
+        }
+        longLivedState.markSettled()
+        guard let error = pendingError.take() else {
+          longLivedState.resolveFunction = nil
+          return
+        }
+        let errorValue = JavaScriptError.from(error, in: runtime).toValue()
+        _ = try? rejecter.getFunction().call(argument: errorValue)
+        longLivedState.resolveFunction = nil
+      }
+      return
+    }
 
     // `reject` is not isolated, so make sure to jump to JS thread.
     scheduler.schedule(priority: .immediate) { [longLivedState] runtime in
@@ -441,18 +518,22 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
       }
       let deferredPromise = DeferredPromise()
       let onFulfilled = runtime.createFunction { [weak longLivedState, weak deferredPromise] this, arguments in
-        guard let deferredPromise else { return .undefined() }
+        guard let deferredPromise, !deferredPromise.isSettled else { return .undefined() }
         // Both refs are made here, on the JavaScript thread: the copy for later `await()` calls clones
         // the value, and the refs let `DeferredPromise` carry it off the JavaScript thread.
         let value: JavaScriptValue = arguments.count > 0 ? arguments[0] : .undefined()
         let kept = value.copy().ref()
         let settled = DeferredPromise.SettledValue(handOut: value.ref(), kept: kept)
-        longLivedState?.settledValue = settled
+        // Keep the first settlement so a custom thenable invoking `onFulfilled` twice cannot
+        // overwrite `settledValue` and leave the value cached in `deferredPromise` unswept.
+        if longLivedState?.settledValue == nil {
+          longLivedState?.settledValue = settled
+        }
         deferredPromise.resolve(settled)
         return .undefined()
       }
       let onRejected = runtime.createFunction { [weak deferredPromise] this, arguments in
-        guard let deferredPromise else { return .undefined() }
+        guard let deferredPromise, !deferredPromise.isSettled else { return .undefined() }
         // Wrap the rejection value into a `JavaScriptError` here, on the JavaScript thread,
         // since building the error touches the runtime.
         let reason: JavaScriptValue = arguments.count > 0 ? arguments[0] : .undefined()
@@ -476,6 +557,57 @@ public struct JavaScriptPromise: JavaScriptType, ~Copyable {
       }
       return deferredPromise
     }
+  }
+}
+
+// MARK: - Pending JSI error box
+
+/// Holds a JSI-owning error (`JavaScriptError` or `expo.CppError`) behind a lock while a promise
+/// rejection is queued on the scheduler, so runtime teardown can release the underlying `jsi::JSError`
+/// before the engine is destroyed.
+internal final class PendingJSIError: @unchecked Sendable {
+  private enum Storage {
+    case jsError(JavaScriptError)
+    case cppError(expo.CppError)
+  }
+
+  private let storage: OSAllocatedUnfairLock<Storage?>
+
+  private init(_ value: Storage) {
+    self.storage = OSAllocatedUnfairLock(uncheckedState: value)
+  }
+
+  static func wrapIfNeeded(_ error: any Error) -> PendingJSIError? {
+    if let jsError = error as? JavaScriptError {
+      return PendingJSIError(.jsError(jsError))
+    }
+    if let cppError = error as? expo.CppError {
+      return PendingJSIError(.cppError(cppError))
+    }
+    return nil
+  }
+
+  func take() -> (any Error)? {
+    let taken = storage.withLockUnchecked { value -> Storage? in
+      defer { value = nil }
+      return value
+    }
+    switch taken {
+    case .jsError(let jsError):
+      return jsError
+    case .cppError(let cppError):
+      return cppError
+    case nil:
+      return nil
+    }
+  }
+
+  func release() {
+    let released = storage.withLockUnchecked { value -> Storage? in
+      defer { value = nil }
+      return value
+    }
+    _ = released
   }
 }
 

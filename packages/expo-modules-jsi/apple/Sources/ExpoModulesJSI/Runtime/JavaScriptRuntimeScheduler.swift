@@ -53,7 +53,7 @@ extension JavaScriptRuntime {
       return pointee.isRuntimeAlive()
     }
 
-    /// Called from the runtime's `deinit`.
+    /// Called from the runtime's `deinit` and teardown sweep.
     internal func markRuntimeGone() {
       pointee.markRuntimeGone()
     }
@@ -70,9 +70,10 @@ extension JavaScriptRuntime {
         return false
       }
       JavaScriptActor.assumeIsolated {
-        if let runtime = handle.runtime {
-          body(runtime)
+        guard mayBeAlive, let runtime = handle.runtime else {
+          return
         }
+        body(runtime)
       }
       return true
     }
@@ -95,9 +96,9 @@ extension JavaScriptRuntime {
       _ closure: @escaping @JavaScriptActor () -> sending Void
     ) {
       let cxxPriority = expo.RuntimeScheduler.Priority(rawValue: priority.rawValue) ?? .NormalPriority
-      pointee.scheduleTask(cxxPriority) { [handle] in
+      pointee.scheduleTask(cxxPriority) { [self] in
         JavaScriptActor.assumeIsolated {
-          guard handle.isAlive else {
+          guard self.mayBeAlive && self.handle.isAlive else {
             return
           }
           closure()
@@ -123,7 +124,7 @@ extension JavaScriptRuntime {
     ) {
       if isOnJavaScriptThread() {
         JavaScriptActor.assumeIsolated {
-          guard handle.isAlive else {
+          guard mayBeAlive && handle.isAlive else {
             return
           }
           closure()
@@ -291,9 +292,9 @@ extension JavaScriptRuntime {
       _ body: @escaping @JavaScriptActor (JavaScriptRuntime) -> Void
     ) {
       let cxxPriority = expo.RuntimeScheduler.Priority(rawValue: priority.rawValue) ?? .NormalPriority
-      pointee.scheduleTask(cxxPriority) { [handle] in
+      pointee.scheduleTask(cxxPriority) { [self] in
         JavaScriptActor.assumeIsolated {
-          guard let runtime = handle.runtime else {
+          guard self.mayBeAlive, let runtime = self.handle.runtime else {
             return
           }
           body(runtime)
@@ -308,7 +309,7 @@ extension JavaScriptRuntime {
     ) {
       if isOnJavaScriptThread() {
         JavaScriptActor.assumeIsolated {
-          guard let runtime = handle.runtime else {
+          guard mayBeAlive, let runtime = handle.runtime else {
             return
           }
           body(runtime)
@@ -365,7 +366,7 @@ extension JavaScriptRuntime {
       guard isOnJavaScriptThread() else {
         return nil
       }
-      guard let runtime = handle.unretainedRuntime else {
+      guard mayBeAlive, let runtime = handle.unretainedRuntime else {
         throw JavaScriptCallback.RuntimeLostError()
       }
       return runtime
@@ -376,7 +377,7 @@ extension JavaScriptRuntime {
     @JavaScriptActor
     @inline(__always)
     private func checkAlive() throws {
-      guard handle.isAlive else {
+      guard mayBeAlive && handle.isAlive else {
         throw JavaScriptCallback.RuntimeLostError()
       }
     }
@@ -384,7 +385,7 @@ extension JavaScriptRuntime {
     @JavaScriptActor
     @inline(__always)
     private func liveRuntime() throws -> JavaScriptRuntime {
-      guard let runtime = handle.runtime else {
+      guard mayBeAlive, let runtime = handle.runtime else {
         throw JavaScriptCallback.RuntimeLostError()
       }
       return runtime

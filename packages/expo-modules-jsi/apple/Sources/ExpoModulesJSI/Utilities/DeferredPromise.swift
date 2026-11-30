@@ -24,6 +24,15 @@ internal final class DeferredPromise: Sendable {
 
   private let state = OSAllocatedUnfairLock(initialState: State())
 
+  internal var isSettled: Bool {
+    return state.withLock { state in
+      if case .pending = state.status {
+        return false
+      }
+      return true
+    }
+  }
+
   /// Returns the ref to read the settled value from, and whether the caller owns it. An owned ref is
   /// the first read and can be taken as is; otherwise the caller has to clone the value on the
   /// JavaScript thread.
@@ -93,21 +102,28 @@ internal final class DeferredPromise: Sendable {
   /// pending awaiters with ``JavaScriptCallback/RuntimeLostError`` and drop any stored
   /// ``JavaScriptError`` or settled refs before the runtime is destroyed.
   internal func releaseOnTeardown() {
-    let (continuations, droppedError): ([CheckedContinuation<SettledValue, any Error>], (any Error)?) = state.withLock {
-      state in
-      switch state.status {
-      case .pending(let continuations):
-        state.status = .rejected(JavaScriptCallback.RuntimeLostError())
-        return (continuations, nil)
-      case .fulfilled:
-        state.status = .rejected(JavaScriptCallback.RuntimeLostError())
-        return ([], nil)
-      case .rejected(let error):
-        state.status = .rejected(JavaScriptCallback.RuntimeLostError())
-        return ([], error)
+    let (continuations, droppedSettled, droppedError):
+      (
+        [CheckedContinuation<SettledValue, any Error>],
+        SettledValue?,
+        (any Error)?
+      ) = state.withLock { state in
+        switch state.status {
+        case .pending(let continuations):
+          state.status = .rejected(JavaScriptCallback.RuntimeLostError())
+          return (continuations, nil, nil)
+        case .fulfilled(let settled):
+          state.status = .rejected(JavaScriptCallback.RuntimeLostError())
+          return ([], settled, nil)
+        case .rejected(let error):
+          state.status = .rejected(JavaScriptCallback.RuntimeLostError())
+          return ([], nil, error)
+        }
       }
-    }
-    // Destroy the error outside the lock, synchronously while the runtime is still alive.
+    // Release settled JSI values and destroy the error outside the lock, synchronously while
+    // the runtime is still alive.
+    droppedSettled?.handOut.release()
+    droppedSettled?.kept.release()
     _ = droppedError
     for continuation in continuations {
       continuation.resume(throwing: JavaScriptCallback.RuntimeLostError())
