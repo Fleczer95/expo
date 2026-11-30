@@ -1333,6 +1333,16 @@ const RECOGNISED_CONFIG_DEPENDENCIES: {
     dependency: 'Sibling',
     siblingProductNames: new Set(['Sibling']),
   },
+  {
+    kind: 'a sibling product named after a regular target this product cannot reach',
+    dependency: 'Sibling',
+    setup: () =>
+      fixture('.target(name: "Main", path: "ios"), .target(name: "Sibling", path: "sibling")', {
+        'ios/Main.swift': 'public let value = 1',
+        'sibling/Sibling.swift': 'public let sibling = 1',
+      }),
+    siblingProductNames: new Set(['Sibling']),
+  },
 ];
 
 for (const {
@@ -1431,6 +1441,20 @@ it('header directories: frameworks copy the public headers from the sources, not
   );
   fs.mkdirSync(generatedHeaders, { recursive: true });
   fs.writeFileSync(path.join(generatedHeaders, 'Stale.h'), 'int stale(void);');
+  const xcframework = path.join(input.root, 'Fixture.xcframework');
+
+  const { headerFiles } = await collectAndCopyHeaderFilesFromBuiltFrameworksAsync(
+    input.pkg,
+    input.product,
+    xcframework
+  );
+
+  assert.deepEqual(headerFiles, ['Thing.h']);
+  assert.deepEqual(fs.readdirSync(path.join(xcframework, 'Headers')), ['Thing.h']);
+});
+
+it('header directories: frameworks copy the headers of include/<module>/ flat into Headers', async () => {
+  const input = cFixture(undefined, { 'native/include/Fixture/Thing.h': 'int thing(void);' });
   const xcframework = path.join(input.root, 'Fixture.xcframework');
 
   const { headerFiles } = await collectAndCopyHeaderFilesFromBuiltFrameworksAsync(

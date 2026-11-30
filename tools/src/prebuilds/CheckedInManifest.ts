@@ -1247,7 +1247,11 @@ export async function resolveCheckedInManifestAsync(
       .map(dependencyName)
       .filter((name): name is string => name != null && reachable.has(name));
     const configDependencies = (config?.dependencies ?? []).filter(
-      (dependency) => !regularByName.has(dependency) && !configSourceTargetNames.has(dependency)
+      (dependency) =>
+        !reachable.has(dependency) &&
+        !configSourceTargetNames.has(dependency) &&
+        // A sibling product can share its name with the regular target that builds it.
+        (siblingProductNames.has(dependency) || !regularByName.has(dependency))
     );
     const unresolvable = configDependencies.find(
       (dependency) => !resolvableConfigDependencies.has(dependency)
