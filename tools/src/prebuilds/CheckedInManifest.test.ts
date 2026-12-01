@@ -452,6 +452,25 @@ it('packages: leaves the requirement of a package only another product uses to t
   );
 });
 
+it('packages: checks a package that a sibling product uses when this product depends on it by name', async () => {
+  const input = fixture(
+    `.target(name: "Main", dependencies: ["Remote"], path: "ios"),
+     .target(name: "Sibling", dependencies: [.product(name: "Remote", package: "remote")], path: "sibling")`,
+    { 'ios/Main.swift': 'public let value = 1', 'sibling/Sibling.swift': 'public let sibling = 1' },
+    {
+      dependencies: REMOTE_PACKAGE,
+      otherProducts: '.library(name: "Sibling", targets: ["Sibling"])',
+    }
+  );
+  (input.product.targets[0] as SourceTarget).dependencies = ['Remote'];
+  input.product.spmPackages = [remote()];
+  const targets = await resolve(input.root, input.product, new Set(['Sibling']));
+  assert.deepEqual(
+    targets.map((target) => target.name),
+    ['Main']
+  );
+});
+
 it('packages: rejects a package declared only in spmPackages', async () => {
   await rejectsPackageDifferences(withPackages('', [remote()]), [
     `${REMOTE_URL} (exact: "1.2.3", product "Remote") is in spmPackages but not declared in Package.swift`,
@@ -1562,6 +1581,32 @@ it('rejects a library product that lists a target another library product lists'
       return true;
     });
   }
+});
+
+it('rejects a sibling library product that shares a target with another library product', async () => {
+  const input = fixture(
+    `.target(name: "Main", dependencies: ["Sibling"], path: "ios"),
+     .target(name: "Sibling", path: "sibling"),
+     .target(name: "Extra", path: "extra")`,
+    {
+      'ios/Main.swift': 'public let value = 1',
+      'sibling/Sibling.swift': 'public let sibling = 1',
+      'extra/Extra.swift': 'public let extra = 1',
+    },
+    {
+      otherProducts:
+        '.library(name: "Sibling", targets: ["Sibling"]), .library(name: "Extra", targets: ["Extra", "Sibling"])',
+    }
+  );
+  (input.product.targets[0] as SourceTarget).dependencies = ['Sibling'];
+  await assert.rejects(resolve(input.root, input.product, new Set(['Sibling'])), (error: Error) => {
+    assertManifestDiagnostic(
+      error,
+      /: library products "Sibling" and "Extra" both list this target, .*\. Remove "Sibling" from the targets of \.library\(name: "Extra"\), and add it to the dependencies of a target that "Extra" lists if that product uses it\.$/,
+      'Sibling'
+    );
+    return true;
+  });
 });
 
 it('links the target of a sibling product as the sibling binary', async () => {
