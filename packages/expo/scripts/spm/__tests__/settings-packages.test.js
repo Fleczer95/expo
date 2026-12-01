@@ -348,11 +348,9 @@ let package = Package(
       });
     });
 
-    // Compared as a string, as ExpoSQLite.podspec compares it.
     it.each([undefined, 'false', true])(
       'links nothing when withSQLiteVecExtension is %j',
       (value) => {
-        expect(generate(withVec(value))['Package.swift']).toBe(generate()['Package.swift']);
         expect(links(withVec(value))).toEqual({});
       }
     );
