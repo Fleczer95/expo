@@ -1,4 +1,4 @@
 import type { HangTrigger } from '@/components/hangTriggers.types';
 
-// Web has no native crash tester, so there is nothing to trigger.
+// Web does not report long tasks, so there is nothing to trigger.
 export const HANG_TRIGGERS: HangTrigger[] = [];
