@@ -1777,3 +1777,79 @@ it('matches Babel inlineRequires behavior and application dependencies across wo
     nativeTransform.mockRestore();
   }
 });
+
+it.each(['async_hooks', 'buffer', 'crypto', 'util'])(
+  'executes extensionless native external module %s without Babel',
+  async (name) => {
+    const { runInNewContext } = jest.requireActual<typeof import('node:vm')>('node:vm');
+    const noxcturnal = require('noxcturnal') as typeof import('noxcturnal');
+    const nativeTransform = jest.spyOn(noxcturnal, 'transform');
+    try {
+      for (const dev of [false, true]) {
+        const result = await Transformer.transform(
+          baseConfig,
+          '/root',
+          `\0node:${name}`,
+          Buffer.from(`module.exports=$$require_external('node:${name}');`),
+          { ...baseTransformOptions, dev, platform: 'web', experimentalImportSupport: true }
+        );
+        expect(nativeTransform.mock.results.at(-1)!.value.status).toBe('complete');
+        expect(result.dependencies).toEqual([]);
+        const target = {};
+        const module = { exports: {} };
+        const external = jest.fn(() => target);
+        const context = {
+          $$require_external: external,
+          __d: (factory: (...args: unknown[]) => void) =>
+            factory(context, undefined, undefined, undefined, module, module.exports, []),
+        };
+        runInNewContext(result.output[0]!.data.code, context);
+        expect(module.exports).toBe(target);
+        expect(external).toHaveBeenCalledWith(`node:${name}`);
+      }
+    } finally {
+      nativeTransform.mockRestore();
+    }
+  }
+);
+
+it.each(['\0weak:42', '\0custom:module', '/root/local/module', '/root/local/module.es6'])(
+  'compiles JavaScript modules selected by Metro regardless of filename %s',
+  async (filename) => {
+    const { runInNewContext } = jest.requireActual<typeof import('node:vm')>('node:vm');
+    const result = await Transformer.transform(
+      baseConfig,
+      '/root',
+      filename,
+      Buffer.from('module.exports=__r(42);'),
+      { ...baseTransformOptions, dev: false, platform: 'web', experimentalImportSupport: true }
+    );
+    expect(result.dependencies).toEqual([]);
+    const target = {};
+    const module = { exports: {} };
+    const load = jest.fn(() => target);
+    const context = {
+      __r: load,
+      __d: (factory: (...args: unknown[]) => void) =>
+        factory(context, undefined, undefined, undefined, module, module.exports, []),
+    };
+    runInNewContext(result.output[0]!.data.code, context);
+    expect(module.exports).toBe(target);
+    expect(load).toHaveBeenCalledWith(42);
+  }
+);
+
+it('uses JavaScript JSX parsing for configured source extensions', async () => {
+  const transform = (filename: string) =>
+    Transformer.transform(
+      baseConfig,
+      '/root',
+      filename,
+      Buffer.from('module.exports=()=> <View />;'),
+      { ...baseTransformOptions, dev: false, platform: 'web', experimentalImportSupport: true }
+    );
+  const standard = await transform('/root/local/view.js');
+  const configured = await transform('/root/local/view.es6');
+  expect(configured.output[0]!.data.code).toEqual(standard.output[0]!.data.code);
+  expect(configured.dependencies).toEqual(standard.dependencies);
+});
