@@ -11,7 +11,7 @@ import PackageDescription
 // `pod install` copies SQLite into ios/ and npm leaves ios/Tests out, so each exclude is listed
 // only when it exists: SwiftPM warns about one that does not, and fails on a .c file in a Swift
 // target.
-let swiftExcludes = ["ExpoSQLite.podspec", "Tests", "Benchmarks", "sqlite3.c", "sqlite3.h"]
+let swiftExcludes = ["ExpoSQLite.podspec", "Tests", "Benchmarks", "sqlite3.c", "sqlite3.h", "vec.xcframework"]
   .filter { FileManager.default.fileExists(atPath: "\(Context.packageDirectory)/ios/\($0)") }
 
 let package = Package(
