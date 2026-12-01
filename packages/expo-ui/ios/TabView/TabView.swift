@@ -3,34 +3,34 @@
 import SwiftUI
 import ExpoModulesCore
 
-internal final class TabViewProps: UIBaseViewProps {
-  @Field var selection: String?
-  @Field var defaultSelection: String?
-  var onSelectionChange = EventDispatcher()
+@ViewProps(extending: ExpoUIViewProps.self)
+public struct TabViewProps {
+  var selection: String?
+  var defaultSelection: String?
+  var onSelectionChange: (TabViewSelectionChangeEvent) -> Void
 }
 
-internal struct TabView: ExpoSwiftUI.View {
-  @ObservedObject var props: TabViewProps
-  // Uncontrolled-mode backing store. Seeded in .onAppear (not init) because
-  // props are empty at construction time — real values arrive later.
+@Record
+struct TabViewSelectionChangeEvent {
+  var selection: String = ""
+}
+
+@ExpoView<TabViewProps>("TabView")
+public struct TabViewComponent: View {
+  // Uncontrolled-mode backing store, seeded in .onAppear once children are mounted.
   @State private var internalSelection = ""
   @State private var didApplyDefaultSelection = false
 
-  init(props: TabViewProps) {
-    self.props = props
-  }
+  public var body: some View {
+    let tabs = children.compactMap { $0.as(TabComponent.self) }
 
-  var body: some View {
-    let children = props.children ?? []
-    let tabs = children.compactMap(Self.unwrapTab)
-
-    // No default tabViewStyle — the innermost modifier wins, so a default
+    // No default tabViewStyle: the innermost modifier wins, so a default
     // here would shadow the user's. Callers must supply one explicitly.
     Group {
       if #available(iOS 18.0, macOS 15.0, tvOS 18.0, *) {
         valueBasedTabView(tabs)
       } else {
-        legacyTabView(children, tabs: tabs)
+        legacyTabView(tabs: tabs)
       }
     }
     .onAppear {
@@ -40,49 +40,40 @@ internal struct TabView: ExpoSwiftUI.View {
         internalSelection = props.defaultSelection ?? tabs.first?.props.value ?? ""
       }
     }
+    .applyExpoUIViewProps(props.base, appContext: appContext)
   }
 
   // MARK: - iOS 18+: value-based Tab(value:) API
 
   @available(iOS 18.0, macOS 15.0, tvOS 18.0, *)
   @ViewBuilder
-  private func valueBasedTabView(_ tabs: [Tab]) -> some View {
+  private func valueBasedTabView(_ tabs: [ExpoSwiftUI.NativeChild<TabComponent>]) -> some View {
     SwiftUI.TabView(selection: stringBinding) {
       ForEach(tabs, id: \.props.value) { tab in
-        // Render children directly (not tab.childView) to avoid double-
-        // decorating with the iOS 17 fallback .tabItem.
         SwiftUI.Tab(
           tab.props.label ?? "",
           systemImage: tab.props.systemImage ?? "",
           value: tab.props.value
         ) {
-          // The tab's own body does not run here, so publish its zero content origin on its content.
-          Self.tabContent(for: tab.props.children ?? [])
-            .publishZeroContentOrigin(tab.props.shadowNodeProxy)
+          tab
         }
 #if !os(tvOS)
-        .badge(Self.badgeText(from: tab.props.modifiers))
+        .badge(Self.badgeText(from: tab.props.base.modifiers))
 #endif
       }
     }
   }
 
-  private static func badgeText(from modifiers: ModifierArray?) -> Text? {
-    guard let modifiers,
-          let badgeModifier = modifiers.first(where: { $0["$type"] as? String == "badge" }),
-          let value = badgeModifier["value"] as? String else {
+  private static func badgeText(from modifiers: ModifierList?) -> Text? {
+    guard let modifiers else {
       return nil
     }
-    return Text(value)
-  }
-
-  private static func tabContent(for children: [any ExpoSwiftUI.AnyChild]) -> AnyView {
-    AnyView(
-      ForEach(children, id: \.id) { grandchild in
-        let view: any View = grandchild.childView
-        AnyView(view)
+    for modifier in modifiers.modifiers {
+      if case .modifier(let badge as Badge) = modifier {
+        return badge.value.map(Text.init)
       }
-    )
+    }
+    return nil
   }
 
   // MARK: - iOS < 18 fallback
@@ -90,19 +81,18 @@ internal struct TabView: ExpoSwiftUI.View {
   // map string tab values to/from indices.
 
   @ViewBuilder
-  private func legacyTabView(_ children: [any ExpoSwiftUI.AnyChild], tabs: [Tab]) -> some View {
+  private func legacyTabView(tabs: [ExpoSwiftUI.NativeChild<TabComponent>]) -> some View {
     SwiftUI.TabView(selection: indexBinding(tabs: tabs)) {
       ForEach(Array(children.enumerated()), id: \.element.id) { index, child in
-        let view: any View = child.childView
-        AnyView(view)
+        child
           .tag(index)
       }
     }
   }
 
-  // Selection from JS is a Tab value (string) — resolve it to an index for
+  // Selection from JS is a Tab value (string): resolve it to an index for
   // the getter, and map back to the value for the event.
-  private func indexBinding(tabs: [Tab]) -> Binding<Int> {
+  private func indexBinding(tabs: [ExpoSwiftUI.NativeChild<TabComponent>]) -> Binding<Int> {
     if let selection = props.selection {
       return Binding(
         get: {
@@ -110,8 +100,8 @@ internal struct TabView: ExpoSwiftUI.View {
         },
         set: { newValue in
           let current = tabs.firstIndex(where: { $0.props.value == selection })
-          if current != newValue, newValue < tabs.count {
-            props.onSelectionChange(["selection": tabs[newValue].props.value])
+          if current != newValue, tabs.indices.contains(newValue) {
+            props.onSelectionChange(TabViewSelectionChangeEvent(selection: tabs[newValue].props.value))
           }
         }
       )
@@ -121,9 +111,9 @@ internal struct TabView: ExpoSwiftUI.View {
         tabs.firstIndex(where: { $0.props.value == internalSelection }) ?? 0
       },
       set: { newValue in
-        if newValue < tabs.count {
+        if tabs.indices.contains(newValue) {
           internalSelection = tabs[newValue].props.value
-          props.onSelectionChange(["selection": internalSelection])
+          props.onSelectionChange(TabViewSelectionChangeEvent(selection: internalSelection))
         }
       }
     )
@@ -137,7 +127,7 @@ internal struct TabView: ExpoSwiftUI.View {
         get: { selection },
         set: { newValue in
           if selection != newValue {
-            props.onSelectionChange(["selection": newValue])
+            props.onSelectionChange(TabViewSelectionChangeEvent(selection: newValue))
           }
         }
       )
@@ -146,18 +136,8 @@ internal struct TabView: ExpoSwiftUI.View {
       get: { internalSelection },
       set: { newValue in
         internalSelection = newValue
-        props.onSelectionChange(["selection": newValue])
+        props.onSelectionChange(TabViewSelectionChangeEvent(selection: newValue))
       }
     )
-  }
-
-  // MARK: - Helpers
-
-  private static func unwrapTab(_ child: any ExpoSwiftUI.AnyChild) -> Tab? {
-    if let tab = child as? Tab { return tab }
-    if let wrapper = child as? ExpoSwiftUI.ViewWrapper {
-      return wrapper.getWrappedView() as? Tab
-    }
-    return nil
   }
 }
