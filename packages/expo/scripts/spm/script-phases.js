@@ -100,6 +100,8 @@ fi
 
 # SwiftPM has no Pods project. The shared script skips non-Pods builds; this asks it not to.
 export EX_UPDATES_ALLOW_NON_PODS=1
+# The phase runs on the app target, so EXUpdates.bundle goes into the app's resources directory.
+export EX_UPDATES_RESOURCES_DEST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 ${forceBundling ? 'export FORCE_BUNDLING=1\n' : ''}
 exec "$EXPO_UPDATES_DIR/scripts/create-updates-resources-ios.sh"
 `;
@@ -177,6 +179,9 @@ const SCRIPT_PHASES = [
   },
   {
     packageName: 'expo-updates',
+    // The Podfile's `$expo_updates_create_updates_resources = false` turns the podspec's phase off.
+    enabled: ({ podfileProperties }) =>
+      podfileProperties['expo.updates.createUpdatesResources'] !== 'false',
     phase: ({ updatesNativeDebug }) => ({
       id: 'expo-updates.resources',
       name: 'Generate updates resources for expo-updates',
@@ -194,12 +199,17 @@ const SCRIPT_PHASES = [
  *
  * @param options.updatesNativeDebug whether expo-updates is built for native debugging, which
  *   makes its phase bundle in Debug builds too.
+ * @param options.podfileProperties the app's Podfile.properties.json.
  */
-function scriptPhasesForModules(modulePackageNames, { updatesNativeDebug = false } = {}) {
+function scriptPhasesForModules(
+  modulePackageNames,
+  { updatesNativeDebug = false, podfileProperties = {} } = {}
+) {
   const modules = new Set(modulePackageNames);
-  return SCRIPT_PHASES.filter(({ packageName }) => modules.has(packageName)).map(({ phase }) =>
-    typeof phase === 'function' ? phase({ updatesNativeDebug }) : phase
-  );
+  const options = { updatesNativeDebug, podfileProperties };
+  return SCRIPT_PHASES.filter(
+    ({ packageName, enabled }) => modules.has(packageName) && (enabled?.(options) ?? true)
+  ).map(({ phase }) => (typeof phase === 'function' ? phase(options) : phase));
 }
 
 module.exports = { scriptPhasesForModules, APP_CONFIG_PHASE_ID, APP_CONFIG_OUTPUT };
