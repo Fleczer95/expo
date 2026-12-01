@@ -793,6 +793,38 @@ describe('emitDirectPackage', () => {
         )
       ).toContain('#define EXPO_SQLITE_USE_SQLCIPHER 1\n');
     });
+
+    it('links expo-sqlite\'s vec.xcframework into ExpoSQLiteConfig only while withSQLiteVecExtension is "true"', () => {
+      const sqliteRoot = path.join(root, 'expo-sqlite');
+      fs.mkdirSync(path.join(sqliteRoot, 'ios', 'vec.xcframework'), { recursive: true });
+      fs.writeFileSync(path.join(sqliteRoot, 'ios', 'vec.xcframework', 'Info.plist'), 'vec');
+      const manifest = manifestDependingOn({
+        product: ['ExpoSQLiteConfig', 'ExpoSQLiteConfig', null, null],
+      });
+      const emitSQLite = (podfileProperties) =>
+        emitDirectPackage({
+          moduleRoot: sqliteRoot,
+          packageName: 'expo-sqlite',
+          outDir,
+          headersXCFrameworks: {},
+          jsiHeadersPkgPath,
+          macrosPackageRoot,
+          settingsPackages: settingsPackagesOf(manifest),
+          settingsInputs: {
+            env: {},
+            podfileProperties,
+            autolinkedPackages: new Set(['expo-sqlite']),
+          },
+          manifest,
+        });
+      const vecLink = path.join(outDir, 'direct', 'ExpoSQLiteConfig', 'vec.xcframework');
+
+      emitSQLite({ 'expo.sqlite.withSQLiteVecExtension': 'true' });
+      expect(fs.readFileSync(path.join(vecLink, 'Info.plist'), 'utf8')).toBe('vec');
+
+      emitSQLite({});
+      expect(() => fs.lstatSync(vecLink)).toThrow(/ENOENT/);
+    });
   });
 
   it('changes no file in the package when emitted again with the same inputs', () => {

@@ -26,7 +26,11 @@ const { runDumpPackage } = require('./cli');
 const { pluginError, rerunSpmUpdate } = require('./diagnostics');
 const { raiseFloor } = require('./manifests');
 const { reactPackageDeclarations, reactProductDependencies } = require('./react-descriptor');
-const { SETTINGS_PACKAGES, generateSettingsPackage } = require('./settings-packages');
+const {
+  SETTINGS_PACKAGES,
+  generateSettingsPackage,
+  settingsPackageLinks,
+} = require('./settings-packages');
 
 const JSI_HEADERS = 'ExpoModulesJSIHeaders';
 const MACROS_PACKAGE = 'expo-modules-macros';
@@ -626,16 +630,25 @@ function emitDirectNeighbours({
   for (const [name, libraryLink] of Object.entries(libraryLinks)) {
     emitRNLibraryPlaceholder(directDir, name, libraryLink, minimumIosDeploymentTarget);
   }
-  for (const { name, files } of settings) {
+  for (const { name, files, links } of settings) {
+    const pkgDir = path.join(directDir, name);
     for (const [file, text] of Object.entries(files)) {
-      writeIfChanged(path.join(directDir, name, file), text);
+      writeIfChanged(path.join(pkgDir, file), text);
+    }
+    for (const entry of fs.readdirSync(pkgDir)) {
+      if (entry.endsWith('.xcframework') && !(entry in links)) {
+        fs.rmSync(path.join(pkgDir, entry), { recursive: true, force: true });
+      }
+    }
+    for (const [link, target] of Object.entries(links)) {
+      relativeSymlink(path.resolve(pkgDir, target), path.join(pkgDir, link));
     }
   }
   return directDir;
 }
 
 /**
- * The `{ name, files }` of each of the `settingsPackages`, read from `settingsInputs`. Fails
+ * The `{ name, files, links }` of each of the `settingsPackages`, read from `settingsInputs`. Fails
  * when the npm package whose settings one holds is not autolinked.
  *
  * @param dependent the package that depends on them, as the error names it.
@@ -650,7 +663,11 @@ function settingsPackageContents(dependent, settingsPackages, settingsInputs) {
         how: `Install ${packageName} with \`npx expo install ${packageName}\`, or remove ${name} from ${dependent}'s Package.swift. ${rerunSpmUpdate()}`,
       });
     }
-    return { name, files: generateSettingsPackage(name, settingsInputs) };
+    return {
+      name,
+      files: generateSettingsPackage(name, settingsInputs),
+      links: settingsPackageLinks(name, settingsInputs),
+    };
   });
 }
 

@@ -7,6 +7,8 @@
 
 'use strict';
 
+const path = require('path');
+
 const { escapeSwiftString } = require('./manifests');
 
 const SWIFT_TYPES = {
@@ -38,23 +40,32 @@ function settingsPackageFiles({ name, constants }) {
  * The files of C header package `name`, by path relative to the package directory. Its target
  * exports `header`, which holds the `defines` in order: `{ define, value }` for `#define`, and
  * `{ undef }` for `#undef`. The defines are in a header, not in the dependent's `cSettings`, so
- * that its C sources and the Swift Clang importer see the same declarations.
+ * that its C sources and the Swift Clang importer see the same declarations. The target depends
+ * on each of the `binaryTargets`, read from `<binary target>.xcframework` in the package
+ * directory, so Xcode links and embeds each in the app.
  */
-function headerPackageFiles({ name, header, defines }) {
+function headerPackageFiles({ name, header, defines, binaryTargets = [] }) {
   const directives = defines.map((directive) =>
     'undef' in directive
       ? `#undef ${directive.undef}\n`
       : `#define ${directive.define}${directive.value === '' ? '' : ` ${directive.value}`}\n`
   );
   return {
-    'Package.swift': settingsManifest(name),
+    'Package.swift': settingsManifest(name, binaryTargets),
     // SwiftPM builds no library for a target without a source file, and linking it then fails.
     [`Sources/${name}/${name}.c`]: `${HEADER}#include "${header}"\n`,
     [`Sources/${name}/include/${header}`]: `${HEADER}\n#pragma once\n\n${directives.join('')}`,
   };
 }
 
-function settingsManifest(name) {
+function settingsManifest(name, binaryTargets = []) {
+  const target =
+    binaryTargets.length === 0
+      ? `.target(name: "${name}")`
+      : `.target(name: "${name}", dependencies: [${binaryTargets.map((binary) => `"${binary}"`).join(', ')}])`;
+  const binaryTargetDeclarations = binaryTargets.map(
+    (binary) => `        .binaryTarget(name: "${binary}", path: "${binary}.xcframework"),\n`
+  );
   return `// swift-tools-version: 6.0
 ${HEADER}import PackageDescription
 
@@ -64,8 +75,8 @@ let package = Package(
         .library(name: "${name}", targets: ["${name}"]),
     ],
     targets: [
-        .target(name: "${name}"),
-    ]
+        ${target},
+${binaryTargetDeclarations.join('')}    ]
 )
 `;
 }
@@ -191,7 +202,9 @@ function expoSQLiteConfig({ podfileProperties }) {
  * package whose settings it holds, as `packageName`, and its `kind`:
  *
  *   swift    → `constants(inputs)` returns its constants for `settingsPackageFiles`.
- *   c-header → `defines(inputs)` returns the defines of its `header` for `headerPackageFiles`.
+ *   c-header → `defines(inputs)` returns the defines of its `header` for `headerPackageFiles`, and
+ *              `xcframeworks(inputs)`, if present, the XCFrameworks it links, by path in the npm
+ *              package.
  *
  * `inputs` is `{ env, podfileProperties, autolinkedPackages }`, `autolinkedPackages` a Set of npm
  * package names.
@@ -207,6 +220,11 @@ const SETTINGS_PACKAGES = {
     packageName: 'expo-sqlite',
     header: 'expo_sqlite_config.h',
     defines: (inputs) => expoSQLiteConfig(inputs).defines,
+    // Compared as a string, as ExpoSQLite.podspec compares it.
+    xcframeworks: ({ podfileProperties }) =>
+      podfileProperties['expo.sqlite.withSQLiteVecExtension'] === 'true'
+        ? ['ios/vec.xcframework']
+        : [],
   },
 };
 
@@ -214,8 +232,31 @@ const SETTINGS_PACKAGES = {
 function generateSettingsPackage(name, inputs) {
   const entry = SETTINGS_PACKAGES[name];
   return entry.kind === 'c-header'
-    ? headerPackageFiles({ name, header: entry.header, defines: entry.defines(inputs) })
+    ? headerPackageFiles({
+        name,
+        header: entry.header,
+        defines: entry.defines(inputs),
+        binaryTargets: Object.keys(settingsPackageLinks(name, inputs)).map((link) =>
+          path.basename(link, '.xcframework')
+        ),
+      })
     : settingsPackageFiles({ name, constants: entry.constants(inputs) });
+}
+
+/**
+ * The symlinks settings package `name` needs in its directory: for each XCFramework it links,
+ * its file name mapped to its path in the npm package that owns it. The path goes through
+ * `../<package>`, where `direct.js` links that npm package when it builds it from its own
+ * Package.swift, because SwiftPM takes a binary target only from inside the package directory.
+ */
+function settingsPackageLinks(name, inputs) {
+  const { packageName, xcframeworks } = SETTINGS_PACKAGES[name];
+  return Object.fromEntries(
+    (xcframeworks?.(inputs) ?? []).map((xcframework) => [
+      path.posix.basename(xcframework),
+      path.posix.join('..', packageName, xcframework),
+    ])
+  );
 }
 
 module.exports = {
@@ -224,5 +265,6 @@ module.exports = {
   generateSettingsPackage,
   headerPackageFiles,
   settingsPackageFiles,
+  settingsPackageLinks,
   updatesNativeDebug,
 };

@@ -6,6 +6,7 @@ const {
   generateSettingsPackage,
   headerPackageFiles,
   settingsPackageFiles,
+  settingsPackageLinks,
   updatesNativeDebug,
 } = require('../settings-packages');
 
@@ -324,6 +325,36 @@ let package = Package(
 `);
     expect(files['Sources/ExpoSQLiteConfig/ExpoSQLiteConfig.c']).toBe(
       `${HEADER}#include "expo_sqlite_config.h"\n`
+    );
+  });
+
+  describe('sqlite-vec', () => {
+    const withVec = (value) => ({ 'expo.sqlite.withSQLiteVecExtension': value });
+    const links = (podfileProperties) =>
+      settingsPackageLinks('ExpoSQLiteConfig', {
+        env: {},
+        podfileProperties,
+        autolinkedPackages: new Set(['expo-sqlite']),
+      });
+
+    it('links vec.xcframework from expo-sqlite when withSQLiteVecExtension is "true"', () => {
+      expect(generate(withVec('true'))['Package.swift']).toContain(`    targets: [
+        .target(name: "ExpoSQLiteConfig", dependencies: ["vec"]),
+        .binaryTarget(name: "vec", path: "vec.xcframework"),
+    ]
+`);
+      expect(links(withVec('true'))).toEqual({
+        'vec.xcframework': '../expo-sqlite/ios/vec.xcframework',
+      });
+    });
+
+    // Compared as a string, as ExpoSQLite.podspec compares it.
+    it.each([undefined, 'false', true])(
+      'links nothing when withSQLiteVecExtension is %j',
+      (value) => {
+        expect(generate(withVec(value))['Package.swift']).toBe(generate()['Package.swift']);
+        expect(links(withVec(value))).toEqual({});
+      }
     );
   });
 

@@ -59,8 +59,10 @@ output. The command runs React Native's script directly, because Expo apps do no
 Flavored runtime frameworks are not SwiftPM products or binary targets. The
 plugin creates a binary-free compile interface tree containing their public
 headers, module maps, and Swift module interfaces. Expo source packages compile
-against that stable tree, while React Native owns the only runtime link/embed
-path.
+against that stable tree, while React Native owns the runtime link/embed path
+for these per-configuration frameworks. A framework with one binary for every
+configuration, such as expo-sqlite's `vec.xcframework`, is a SwiftPM binary
+target instead, and Xcode links and embeds it.
 
 Every Expo source target uses exactly the products supplied in
 `context.react.products`: `ReactHeaders`, `ReactNativeHeaders`,
@@ -177,8 +179,13 @@ When `expo.sqlite.useSQLCipher` is `"true"`, the sync fails unless expo-sqlite
 is built from source through a manifest that depends on `ExpoSQLiteConfig`,
 because any other build is plain SQLite and stores the data unencrypted.
 
-`expo.sqlite.withSQLiteVecExtension` is not supported: when it is `"true"`, the
-sync prints a warning.
+When `expo.sqlite.withSQLiteVecExtension` is `"true"`, `ExpoSQLiteConfig` also
+declares expo-sqlite's `ios/vec.xcframework` as a binary target, through a
+symlink in its package directory, so Xcode links and embeds `vec.framework`.
+The change takes effect after `setup-apple-spm.js update`, or on the second
+build: the build-time sync regenerates the package after Xcode has resolved the
+package graph. If expo-sqlite is not built through a manifest that depends on
+`ExpoSQLiteConfig`, the sync prints a warning instead.
 
 ## expo-updates build phase
 
