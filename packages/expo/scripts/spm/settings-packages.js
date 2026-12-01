@@ -1,8 +1,8 @@
 /**
- * Settings packages: generated Swift packages of `public let` constants. They carry what a
- * podspec passes to its pod as compiler flags, which a checked-in Package.swift cannot take
- * from the app. The manifest depends on one by path, `../<name>`, as on a headers stand-in,
- * and `direct.js` writes it there.
+ * Settings packages: generated packages that carry what a podspec passes to its pod as compiler
+ * flags, which a checked-in Package.swift cannot take from the app. A Swift package holds
+ * `public let` constants; a C header package holds `#define`s. The manifest depends on one by
+ * path, `../<name>`, as on a headers stand-in, and `direct.js` writes it there.
  */
 
 'use strict';
@@ -29,7 +29,33 @@ function settingsPackageFiles({ name, constants }) {
     .filter(({ value }) => value != null)
     .map((constant) => constantDeclaration(name, constant));
   return {
-    'Package.swift': `// swift-tools-version: 6.0
+    'Package.swift': settingsManifest(name),
+    [`Sources/${name}/${name}.swift`]: `${HEADER}\n${declarations.join('')}`,
+  };
+}
+
+/**
+ * The files of C header package `name`, by path relative to the package directory. Its target
+ * exports `header`, which holds the `defines` in order: `{ define, value }` for `#define`, and
+ * `{ undef }` for `#undef`. The defines are in a header, not in the dependent's `cSettings`, so
+ * that its C sources and the Swift Clang importer see the same declarations.
+ */
+function headerPackageFiles({ name, header, defines }) {
+  const directives = defines.map((directive) =>
+    'undef' in directive
+      ? `#undef ${directive.undef}\n`
+      : `#define ${directive.define}${directive.value === '' ? '' : ` ${directive.value}`}\n`
+  );
+  return {
+    'Package.swift': settingsManifest(name),
+    // SwiftPM builds no library for a target without a source file, and linking it then fails.
+    [`Sources/${name}/${name}.c`]: `${HEADER}#include "${header}"\n`,
+    [`Sources/${name}/include/${header}`]: `${HEADER}\n#pragma once\n\n${directives.join('')}`,
+  };
+}
+
+function settingsManifest(name) {
+  return `// swift-tools-version: 6.0
 ${HEADER}import PackageDescription
 
 let package = Package(
@@ -41,9 +67,7 @@ let package = Package(
         .target(name: "${name}"),
     ]
 )
-`,
-    [`Sources/${name}/${name}.swift`]: `${HEADER}\n${declarations.join('')}`,
-  };
+`;
 }
 
 function constantDeclaration(packageName, { name, type, value, debugOnly = false }) {
@@ -103,14 +127,102 @@ function expoUpdatesSettings(inputs) {
   ];
 }
 
+const SQLITE_DEFINES = [
+  ['HAVE_USLEEP', '1'],
+  ['SQLITE_ENABLE_LOCKING_STYLE', '0'],
+  ['SQLITE_ENABLE_BYTECODE_VTAB', '1'],
+  ['SQLITE_TEMP_STORE', '2'],
+  ['SQLITE_ENABLE_SESSION', '1'],
+  ['SQLITE_ENABLE_PREUPDATE_HOOK', '1'],
+  ['SQLITE_ENABLE_MATH_FUNCTIONS', '1'],
+  ['SQLITE_ENABLE_API_ARMOR', '1'],
+];
+const SQLITE_FTS_DEFINES = [
+  ['SQLITE_ENABLE_FTS4', '1'],
+  ['SQLITE_ENABLE_FTS3_PARENTHESIS', '1'],
+  ['SQLITE_ENABLE_FTS5', '1'],
+];
+// expo-sqlite's C sources read EXPO_SQLITE_USE_SQLCIPHER to pick the SQLCipher amalgamation.
+const SQLCIPHER_DEFINES = [
+  ['EXPO_SQLITE_USE_SQLCIPHER', '1'],
+  ['SQLITE_HAS_CODEC', '1'],
+  ['SQLCIPHER_CRYPTO_CC', '1'],
+  ['SQLITE_EXTRA_INIT', 'sqlcipher_extra_init'],
+  ['SQLITE_EXTRA_SHUTDOWN', 'sqlcipher_extra_shutdown'],
+];
+
+const DEFINE_FLAG = /^-D([A-Za-z_]\w*)(?:=([^"'\\]*))?$/;
+const UNDEF_FLAG = /^-U([A-Za-z_]\w*)$/;
+
 /**
- * The settings packages a checked-in manifest can depend on, by package name: the npm package
- * whose settings it holds, as `packageName`, and its constants, as `constants(inputs)` returns
- * them for `settingsPackageFiles`. `inputs` is `{ env, podfileProperties, autolinkedPackages }`,
- * `autolinkedPackages` a Set of npm package names.
+ * The defines ExpoSQLite.podspec compiles SQLite with, in its order, and a warning for each
+ * `expo.sqlite.customBuildFlags` flag they leave out. The custom flags come last, each `#undef`ed
+ * first, so they override the others as they do on the podspec's command line.
+ */
+function expoSQLiteConfig({ podfileProperties }) {
+  // Compared as strings, as the podspec compares them.
+  const property = (name) => podfileProperties[`expo.sqlite.${name}`];
+  const defines = [
+    ...SQLITE_DEFINES,
+    ...(property('enableFTS') === 'false' ? [] : SQLITE_FTS_DEFINES),
+    ...(property('useSQLCipher') === 'true' ? SQLCIPHER_DEFINES : []),
+  ].map(([define, value]) => ({ define, value }));
+  const warnings = [];
+  const customBuildFlags = property('customBuildFlags');
+  const flags = typeof customBuildFlags === 'string' ? customBuildFlags.split(/\s+/) : [];
+  for (const flag of flags.filter(Boolean)) {
+    const define = DEFINE_FLAG.exec(flag);
+    const undef = UNDEF_FLAG.exec(flag);
+    if (define != null) {
+      defines.push({ undef: define[1] }, { define: define[1], value: define[2] ?? '1' });
+    } else if (undef != null) {
+      defines.push({ undef: undef[1] });
+    } else {
+      warnings.push(
+        `Swift Package Manager leaves the flag \`${flag}\` of \`expo.sqlite.customBuildFlags\` in Podfile.properties.json out of the expo-sqlite build, because it accepts only -D and -U flags here: -DNAME, -DNAME=VALUE or -UNAME, with no quotes or backslashes. Rewrite the flag in one of these forms, or build this app with CocoaPods to pass the flag as it is.`
+      );
+    }
+  }
+  return { defines, warnings };
+}
+
+/**
+ * The settings packages a checked-in manifest can depend on, by package name. Each names the npm
+ * package whose settings it holds, as `packageName`, and its `kind`:
+ *
+ *   swift    → `constants(inputs)` returns its constants for `settingsPackageFiles`.
+ *   c-header → `defines(inputs)` returns the defines of its `header` for `headerPackageFiles`.
+ *
+ * `inputs` is `{ env, podfileProperties, autolinkedPackages }`, `autolinkedPackages` a Set of npm
+ * package names.
  */
 const SETTINGS_PACKAGES = {
-  ExpoUpdatesSettings: { packageName: 'expo-updates', constants: expoUpdatesSettings },
+  ExpoUpdatesSettings: {
+    kind: 'swift',
+    packageName: 'expo-updates',
+    constants: expoUpdatesSettings,
+  },
+  ExpoSQLiteConfig: {
+    kind: 'c-header',
+    packageName: 'expo-sqlite',
+    header: 'expo_sqlite_config.h',
+    defines: (inputs) => expoSQLiteConfig(inputs).defines,
+  },
 };
 
-module.exports = { SETTINGS_PACKAGES, settingsPackageFiles, updatesNativeDebug };
+/** The files of settings package `name`, generated from `inputs` as its kind says. */
+function generateSettingsPackage(name, inputs) {
+  const entry = SETTINGS_PACKAGES[name];
+  return entry.kind === 'c-header'
+    ? headerPackageFiles({ name, header: entry.header, defines: entry.defines(inputs) })
+    : settingsPackageFiles({ name, constants: entry.constants(inputs) });
+}
+
+module.exports = {
+  SETTINGS_PACKAGES,
+  expoSQLiteConfig,
+  generateSettingsPackage,
+  headerPackageFiles,
+  settingsPackageFiles,
+  updatesNativeDebug,
+};

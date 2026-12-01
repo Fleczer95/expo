@@ -132,11 +132,18 @@ names each such module and its entry.
 A podspec can pass settings to its module as compiler flags, from environment
 variables or `Podfile.properties.json`. A checked-in `Package.swift` cannot take
 flags from the app. Instead it depends on a settings package by path, such as
-`../ExpoUpdatesSettings`, and its sources read `public let` constants from that
-module. The plugin generates the package in `direct/`, next to the headers
-packages, and writes a file only when its contents change. A constant that the
-podspec sets only for Debug builds is declared inside `#if DEBUG`. In Release, a
-Bool constant is `false` and a String constant is not declared.
+`../ExpoUpdatesSettings`. The plugin generates the package in `direct/`, next to
+the headers packages, and writes a file only when its contents change. A
+settings package is one of two kinds:
+
+- A Swift package of `public let` constants, such as `ExpoUpdatesSettings`. The
+  module's Swift sources read the constants. A constant that the podspec sets
+  only for Debug builds is declared inside `#if DEBUG`. In Release, a Bool
+  constant is `false` and a String constant is not declared.
+- A C header package of `#define` and `#undef` lines, such as
+  `ExpoSQLiteConfig`. The module's C sources include the header. The defines
+  are in a header, not in the module's `cSettings`, because the C sources and
+  the Swift Clang importer must see the same defines.
 
 `ExpoUpdatesSettings` holds the flags `EXUpdates.podspec` sets:
 
@@ -152,6 +159,26 @@ Bool constant is `false` and a String constant is not declared.
 
 The sync fails when a manifest depends on `ExpoUpdatesSettings` and
 `expo-updates` is not autolinked.
+
+`ExpoSQLiteConfig` holds the SQLite defines `ExpoSQLite.podspec` passes, in the
+podspec's order, in `expo_sqlite_config.h`:
+
+- The default defines.
+- The full-text search defines, unless `expo.sqlite.enableFTS` is `"false"`.
+- The SQLCipher defines, when `expo.sqlite.useSQLCipher` is `"true"`.
+  `EXPO_SQLITE_USE_SQLCIPHER` makes the expo-sqlite C sources compile the
+  SQLCipher amalgamation.
+- Each flag of `expo.sqlite.customBuildFlags`, last, so it overrides the others.
+  Only `-DNAME`, `-DNAME=VALUE` and `-UNAME` are accepted, with no quotes or
+  backslashes. Each such name is `#undef`ed first. Any other flag is left out
+  with a warning.
+
+When `expo.sqlite.useSQLCipher` is `"true"`, the sync fails unless expo-sqlite
+is built from source through a manifest that depends on `ExpoSQLiteConfig`,
+because any other build is plain SQLite and stores the data unencrypted.
+
+`expo.sqlite.withSQLiteVecExtension` is not supported: when it is `"true"`, the
+sync prints a warning.
 
 ## expo-updates build phase
 

@@ -5,6 +5,8 @@ import PackageDescription
 // Expo's SwiftPM plugin builds this manifest through a symlink to this directory at
 // `<app>/ios/build/generated/autolinking/expo/direct/expo-sqlite`. Relative package paths
 // such as `../ExpoModulesCoreHeaders` resolve against that symlink, not against this directory.
+// The plugin generates `../ExpoSQLiteConfig` there from the app's Podfile.properties.json: its
+// expo_sqlite_config.h holds the SQLite compile flags that ExpoSQLite.podspec passes.
 
 // `pod install` copies SQLite into ios/ and npm leaves ios/Tests out, so each exclude is listed
 // only when it exists: SwiftPM warns about one that does not, and fails on a .c file in a Swift
@@ -21,7 +23,8 @@ let package = Package(
     .library(name: "ExpoSQLite", targets: ["ExpoSQLite"])
   ],
   dependencies: [
-    .package(path: "../ExpoModulesCoreHeaders")
+    .package(path: "../ExpoModulesCoreHeaders"),
+    .package(path: "../ExpoSQLiteConfig"),
   ],
   targets: [
     .target(
@@ -35,7 +38,14 @@ let package = Package(
     ),
     .target(
       name: "ExpoSQLiteC",
-      path: "ExpoSQLiteC"
+      dependencies: [
+        .product(name: "ExpoSQLiteConfig", package: "ExpoSQLiteConfig")
+      ],
+      path: "ExpoSQLiteC",
+      // The SQLCipher amalgamation does not compile without NDEBUG. Plain SQLite defines it
+      // itself unless SQLITE_DEBUG is set, so it builds the same either way.
+      cSettings: [.define("NDEBUG")],
+      linkerSettings: [.linkedFramework("Security")]
     ),
   ],
   swiftLanguageModes: [.v5]

@@ -11,7 +11,7 @@
  *                          entry sets `reactHeaders`, on React Native's header products
  *   direct/<placeholder> → a React Native library's product, as RN_LIBRARY_PLACEHOLDERS
  *                          lists them
- *   direct/<settings>    → constants generated from the app, as SETTINGS_PACKAGES lists them
+ *   direct/<settings>    → settings generated from the app, as SETTINGS_PACKAGES lists them
  *
  * It also generates a package beside them for a sourceOnly companion, from its spm.config.json
  * entry, as `companionPackage` plans it.
@@ -26,7 +26,7 @@ const { runDumpPackage } = require('./cli');
 const { pluginError, rerunSpmUpdate } = require('./diagnostics');
 const { raiseFloor } = require('./manifests');
 const { reactPackageDeclarations, reactProductDependencies } = require('./react-descriptor');
-const { SETTINGS_PACKAGES, settingsPackageFiles } = require('./settings-packages');
+const { SETTINGS_PACKAGES, generateSettingsPackage } = require('./settings-packages');
 
 const JSI_HEADERS = 'ExpoModulesJSIHeaders';
 const MACROS_PACKAGE = 'expo-modules-macros';
@@ -459,7 +459,7 @@ function emitStandInPackage(directDir, name, headersXCFramework, packageRoots, r
  *   PLACEHOLDER_IOS_FLOOR when that is higher or the floor is null.
  * @param settingsPackages the settings packages to emit: every one `settingsPackagesOf(manifest)`
  *   lists.
- * @param settingsInputs what their constants are read from, as SETTINGS_PACKAGES describes it.
+ * @param settingsInputs what their settings are read from, as SETTINGS_PACKAGES describes it.
  * @param manifest the module's manifest, as `dumpModuleManifest` parsed it.
  */
 function emitDirectPackage({
@@ -626,23 +626,23 @@ function emitDirectNeighbours({
   for (const [name, libraryLink] of Object.entries(libraryLinks)) {
     emitRNLibraryPlaceholder(directDir, name, libraryLink, minimumIosDeploymentTarget);
   }
-  for (const contents of settings) {
-    for (const [file, text] of Object.entries(settingsPackageFiles(contents))) {
-      writeIfChanged(path.join(directDir, contents.name, file), text);
+  for (const { name, files } of settings) {
+    for (const [file, text] of Object.entries(files)) {
+      writeIfChanged(path.join(directDir, name, file), text);
     }
   }
   return directDir;
 }
 
 /**
- * The `{ name, constants }` of each of the `settingsPackages`, read from `settingsInputs`. Fails
+ * The `{ name, files }` of each of the `settingsPackages`, read from `settingsInputs`. Fails
  * when the npm package whose settings one holds is not autolinked.
  *
  * @param dependent the package that depends on them, as the error names it.
  */
 function settingsPackageContents(dependent, settingsPackages, settingsInputs) {
   return settingsPackages.map((name) => {
-    const { packageName, constants } = SETTINGS_PACKAGES[name];
+    const { packageName } = SETTINGS_PACKAGES[name];
     if (!settingsInputs.autolinkedPackages.has(packageName)) {
       throw pluginError({
         what: `${dependent}'s Package.swift depends on ${name}, but ${packageName} is not autolinked.`,
@@ -650,7 +650,7 @@ function settingsPackageContents(dependent, settingsPackages, settingsInputs) {
         how: `Install ${packageName} with \`npx expo install ${packageName}\`, or remove ${name} from ${dependent}'s Package.swift. ${rerunSpmUpdate()}`,
       });
     }
-    return { name, constants: constants(settingsInputs) };
+    return { name, files: generateSettingsPackage(name, settingsInputs) };
   });
 }
 

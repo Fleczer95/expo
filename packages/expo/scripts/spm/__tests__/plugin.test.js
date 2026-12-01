@@ -71,6 +71,7 @@ const {
 } = require('../diagnostics');
 const { emitCompanionPackage, emitDirectPackage } = require('../direct');
 const { emitPureSwiftSourcePackage } = require('../manifests');
+const { generateSettingsPackage } = require('../settings-packages');
 const {
   artifactBaseDirs,
   frameworkSource,
@@ -502,30 +503,6 @@ describe('the module registry', () => {
   // later still runs the gates that read it.
   it('watches Podfile.properties.json even when the app has none yet', () => {
     expect(run().watchPaths).toContain(path.join(appIosDir, 'Podfile.properties.json'));
-  });
-
-  it('unlinks the generated expo-sqlite package when its properties fail the sync', () => {
-    const propertiesPath = path.join(appIosDir, 'Podfile.properties.json');
-    fs.mkdirSync(appIosDir, { recursive: true });
-    fs.writeFileSync(propertiesPath, JSON.stringify({ 'expo.sqlite.useSQLCipher': 'true' }));
-    resolveAppTarget.mockReturnValue({
-      targetName: null,
-      entitlementPath: null,
-      podfilePropertiesPath: propertiesPath,
-    });
-    const moduleRoot = path.join(tmp, 'expo-sqlite');
-    fs.mkdirSync(moduleRoot);
-    const link = path.join(outDir, 'expo', 'direct', 'expo-sqlite');
-    fs.mkdirSync(path.dirname(link), { recursive: true });
-    fs.symlinkSync(moduleRoot, link);
-
-    const thrown = thrownBy(() =>
-      runPlugin(tmp, { autolinking: { dependencies: { 'expo-sqlite': { root: moduleRoot } } } })
-    );
-
-    expect(thrown?.message).toContain('expo.sqlite.useSQLCipher');
-    expect(fs.lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
-    expect(fs.existsSync(moduleRoot)).toBe(true);
   });
 
   // Excluding every Expo module is a legitimate configuration, not a failure.
@@ -1365,6 +1342,131 @@ describe('a module with a checked-in manifest', () => {
     });
     expect(thrown).toBeNull();
     expect(emitDirectPackage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('expo-sqlite when expo.sqlite.useSQLCipher is "true"', () => {
+  const logs = captureConsole({ each: true });
+
+  afterEach(() => {
+    emitDirectPackage.mockReset();
+    runDumpPackage.mockReset();
+    restoreModuleMocks();
+  });
+
+  /**
+   * Syncs expo-sqlite (pod ExpoSQLite) with SQLCipher on and `customBuildFlags`: from its
+   * checked-in manifest, whose target depends on the `dependencies` products, or from an artifact
+   * when `precompiled`. Without `expoModule`, React Native alone autolinks expo-sqlite.
+   */
+  function sync({
+    dependencies = [],
+    precompiled = false,
+    expoModule = true,
+    customBuildFlags,
+    tmp = makeTempDir('expo-spm-sqlcipher-'),
+  }) {
+    withPodfileProperties(tmp, {
+      'expo.sqlite.useSQLCipher': 'true',
+      ...(customBuildFlags != null ? { 'expo.sqlite.customBuildFlags': customBuildFlags } : {}),
+    });
+    const core = pureSwiftModule(path.join(tmp, 'expo-modules-core'), 'ExpoModulesCore', spec());
+    const moduleRoot = path.join(tmp, 'expo-sqlite');
+    const podspecDir = pureSwiftModule(moduleRoot, 'ExpoSQLite', spec());
+    fs.writeFileSync(path.join(moduleRoot, 'Package.swift'), '// swift-tools-version: 6.0\n');
+    runDumpPackage.mockReturnValue(
+      JSON.stringify({
+        name: 'expo-sqlite',
+        dependencies: dependencies.map((name) => ({
+          fileSystem: [{ identity: name.toLowerCase() }],
+        })),
+        products: [
+          { name: 'ExpoSQLite', type: { library: ['automatic'] }, targets: ['ExpoSQLite'] },
+        ],
+        targets: [
+          {
+            name: 'ExpoSQLite',
+            type: 'regular',
+            path: 'ios',
+            dependencies: dependencies.map((name) => ({ product: [name, name, null, null] })),
+          },
+        ],
+      })
+    );
+    resolveExpoModules.mockReturnValue(
+      modulesOf([
+        coreAt(core),
+        ...(expoModule ? [['expo-sqlite', [['ExpoSQLite', podspecDir]]]] : []),
+      ])
+    );
+    resolveFlavoredFramework.mockImplementation(({ frameworkName }) =>
+      frameworkName === 'ExpoModulesCore' || (precompiled && frameworkName === 'ExpoSQLite')
+        ? { id: frameworkName, frameworkName }
+        : null
+    );
+    emitDirectPackage.mockReturnValue({
+      ok: {
+        packageDep: { name: 'expo-sqlite', path: moduleRoot },
+        productDeps: [{ name: 'ExpoSQLite', package: 'expo-sqlite' }],
+        spmProductNames: [],
+        partlyProvidedPackages: [],
+      },
+    });
+    providerWrittenTo(path.join(tmp, 'out'));
+    return thrownBy(() =>
+      runPlugin(tmp, { autolinking: { dependencies: { 'expo-sqlite': { root: moduleRoot } } } })
+    );
+  }
+
+  it('builds SQLCipher through ExpoSQLiteConfig, and warns once for each custom flag it drops', () => {
+    const thrown = sync({
+      dependencies: ['ExpoSQLiteConfig'],
+      customBuildFlags: '-O2 -DSQLITE_MAX_LENGTH=1000',
+    });
+
+    expect(thrown).toBeNull();
+    expect(emitDirectPackage).toHaveBeenCalledTimes(1);
+    const [{ settingsPackages, settingsInputs }] = emitDirectPackage.mock.calls[0];
+    expect(settingsPackages).toEqual(['ExpoSQLiteConfig']);
+    const files = generateSettingsPackage('ExpoSQLiteConfig', settingsInputs);
+    expect(files['Sources/ExpoSQLiteConfig/include/expo_sqlite_config.h']).toContain(
+      '#define EXPO_SQLITE_USE_SQLCIPHER 1\n'
+    );
+    const flagWarnings = logs.warn.mock.calls.filter(([message]) => message.includes('`-O2`'));
+    expect(flagWarnings).toHaveLength(1);
+  });
+
+  it.each([
+    ['links its precompiled artifact', { precompiled: true }, 'precompiled'],
+    [
+      'builds it from a manifest that does not depend on ExpoSQLiteConfig',
+      { dependencies: [] },
+      'does not depend on ExpoSQLiteConfig',
+    ],
+    [
+      'does not build it as an Expo module',
+      { expoModule: false },
+      'not built from its own Package.swift',
+    ],
+  ])('fails the sync when it %s', (_, options, why) => {
+    const thrown = sync(options);
+
+    expect(thrown?.message).toContain('expo-sqlite cannot be built with SQLCipher');
+    expect(thrown.message).toContain(why);
+    expect(thrown.message).toContain(rerunSpmUpdate);
+  });
+
+  it('removes every expo-sqlite source package when it fails', () => {
+    const tmp = makeTempDir('expo-spm-sqlcipher-');
+    const packages = ['direct', 'expo-source'].map((route) =>
+      path.join(tmp, 'out', 'expo', route, 'expo-sqlite')
+    );
+    for (const dir of packages) fs.mkdirSync(dir, { recursive: true });
+
+    const thrown = sync({ dependencies: [], tmp });
+
+    expect(thrown?.message).toContain('expo-sqlite cannot be built with SQLCipher');
+    expect(packages.filter((dir) => fs.existsSync(dir))).toEqual([]);
   });
 });
 

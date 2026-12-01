@@ -757,6 +757,42 @@ describe('emitDirectPackage', () => {
       expect(thrown.message).toContain(rerunSpmUpdate);
       expect(fs.existsSync(path.join(outDir, 'direct'))).toBe(false);
     });
+
+    it('writes the C header package at ../ExpoSQLiteConfig', () => {
+      const manifest = manifestDependingOn({
+        product: ['ExpoSQLiteConfig', 'ExpoSQLiteConfig', null, null],
+      });
+      emitDirectPackage({
+        moduleRoot: path.join(root, 'expo-haptics'),
+        packageName: 'expo-haptics',
+        outDir,
+        headersXCFrameworks: {},
+        jsiHeadersPkgPath,
+        macrosPackageRoot,
+        settingsPackages: settingsPackagesOf(manifest),
+        settingsInputs: {
+          env: {},
+          podfileProperties: { 'expo.sqlite.useSQLCipher': 'true' },
+          autolinkedPackages: new Set(['expo-sqlite']),
+        },
+        manifest,
+      });
+      const configDir = path.resolve(outDir, 'direct', 'expo-haptics', '../ExpoSQLiteConfig');
+      const files = fs
+        .readdirSync(configDir, { recursive: true })
+        .filter((entry) => fs.statSync(path.join(configDir, entry)).isFile());
+      expect(files.sort()).toEqual([
+        'Package.swift',
+        'Sources/ExpoSQLiteConfig/ExpoSQLiteConfig.c',
+        'Sources/ExpoSQLiteConfig/include/expo_sqlite_config.h',
+      ]);
+      expect(
+        fs.readFileSync(
+          path.join(configDir, 'Sources/ExpoSQLiteConfig/include/expo_sqlite_config.h'),
+          'utf8'
+        )
+      ).toContain('#define EXPO_SQLITE_USE_SQLCIPHER 1\n');
+    });
   });
 
   it('changes no file in the package when emitted again with the same inputs', () => {
