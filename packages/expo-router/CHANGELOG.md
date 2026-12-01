@@ -1,5 +1,11 @@
 # Changelog
 
+## 58.0.34
+
+### Patch Changes
+
+- Use the active navigation theme background color in `ExperimentalStackView` instead of hardcoded `'white'`. ([#54455](https://github.com/expo/expo/pull/54455) by [@samuelbadru](https://github.com/samuelbadru))
+
 ## 58.0.33
 
 ### Patch Changes

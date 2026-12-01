@@ -1,5 +1,15 @@
 # Changelog
 
+## 58.0.25
+
+### Patch Changes
+
+- Upgrade Metro to 0.88.1 (`@expo/metro@~58.1.0`). Expo's default Metro config sets `transformer.unstable_shareTransformResults: false`, since Metro's new shared transform results don't work with Expo's CSS and tree shaking yet. It also sets `resolver.unstable_resolveExportsFromPackageRoot` and `resolver.unstable_applyBrowserSpecAfterExports` to `false`, which opts out of Metro 0.88's breaking changes to package resolution. Custom resolvers still get `context.redirectModulePath` and `context.doesFileExist`, `resolver.emptyModulePath` stays a file path, and a config that uses `expo/metro-config` still works under `react-native start` with React Native's Metro 0.87. ([#54404](https://github.com/expo/expo/pull/54404) by [@robhogan](https://github.com/robhogan))
+- Update Noxcturnal to version 0.2.0. ([#54633](https://github.com/expo/expo/pull/54633) by [@kitten](https://github.com/kitten))
+- Update Noxcturnal to 0.2.1 to reduce repeated parsing and retained analysis data. ([#54687](https://github.com/expo/expo/pull/54687) by [@kitten](https://github.com/kitten))
+- [Internal] Use semantic import binding facts for native Platform transforms instead of replaying import visitors. ([#54650](https://github.com/expo/expo/pull/54650) by [@kitten](https://github.com/kitten))
+- Fix serialized widget JSX runtime references when generated helper names collide with authored bindings. ([#54654](https://github.com/expo/expo/pull/54654) by [@kitten](https://github.com/kitten))
+
 ## 58.0.24
 
 ### Patch Changes

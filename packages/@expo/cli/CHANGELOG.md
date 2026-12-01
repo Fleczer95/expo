@@ -1,5 +1,15 @@
 # Changelog
 
+## 58.1.23
+
+### Patch Changes
+
+- Fix `/open-stack-frame` to respond with status `500` when opening the editor throws. ([#54664](https://github.com/expo/expo/pull/54664) by [@vonovak](https://github.com/vonovak))
+- Upgrade Metro to 0.88.1 (`@expo/metro@~58.1.0`). Expo's default Metro config sets `transformer.unstable_shareTransformResults: false`, since Metro's new shared transform results don't work with Expo's CSS and tree shaking yet. It also sets `resolver.unstable_resolveExportsFromPackageRoot` and `resolver.unstable_applyBrowserSpecAfterExports` to `false`, which opts out of Metro 0.88's breaking changes to package resolution. Custom resolvers still get `context.redirectModulePath` and `context.doesFileExist`, `resolver.emptyModulePath` stays a file path, and a config that uses `expo/metro-config` still works under `react-native start` with React Native's Metro 0.87. ([#54404](https://github.com/expo/expo/pull/54404) by [@robhogan](https://github.com/robhogan))
+- Updated dependencies. ([#54404](https://github.com/expo/expo/pull/54404), [#54460](https://github.com/expo/expo/pull/54460), [#54633](https://github.com/expo/expo/pull/54633), [#54687](https://github.com/expo/expo/pull/54687), [#54650](https://github.com/expo/expo/pull/54650), [#54654](https://github.com/expo/expo/pull/54654))
+  - @expo/metro-config@58.0.25
+  - @expo/metro-file-map@58.0.8
+
 ## 58.1.22
 
 ### Patch Changes

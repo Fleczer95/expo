@@ -1,5 +1,17 @@
 # Changelog
 
+## 58.1.1
+
+### Patch Changes
+
+- Upgrade Metro to 0.88.1 (`@expo/metro@~58.1.0`). Expo's default Metro config sets `transformer.unstable_shareTransformResults: false`, since Metro's new shared transform results don't work with Expo's CSS and tree shaking yet. It also sets `resolver.unstable_resolveExportsFromPackageRoot` and `resolver.unstable_applyBrowserSpecAfterExports` to `false`, which opts out of Metro 0.88's breaking changes to package resolution. Custom resolvers still get `context.redirectModulePath` and `context.doesFileExist`, `resolver.emptyModulePath` stays a file path, and a config that uses `expo/metro-config` still works under `react-native start` with React Native's Metro 0.87. ([#54404](https://github.com/expo/expo/pull/54404) by [@robhogan](https://github.com/robhogan))
+- Updated dependencies. ([#54664](https://github.com/expo/expo/pull/54664), [#54404](https://github.com/expo/expo/pull/54404), [#54361](https://github.com/expo/expo/pull/54361), [#54441](https://github.com/expo/expo/pull/54441), [#54633](https://github.com/expo/expo/pull/54633), [#54687](https://github.com/expo/expo/pull/54687), [#54650](https://github.com/expo/expo/pull/54650), [#54654](https://github.com/expo/expo/pull/54654))
+  - @expo/cli@58.1.23
+  - @expo/metro-config@58.0.25
+  - expo-modules-core@58.2.1
+  - expo-file-system@58.0.16
+  - babel-preset-expo@58.0.28
+
 ## 58.1.0
 
 ### Minor Changes
