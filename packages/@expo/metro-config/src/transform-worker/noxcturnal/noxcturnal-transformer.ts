@@ -489,11 +489,41 @@ function getEarlyFallbackReason(
         return 'react-compiler-flow-source';
       }
     }
+    const directive = sourceFacts.directive;
+    if (
+      directive &&
+      !(
+        directive === 'dom' ||
+        directive === 'server' ||
+        (directive === 'client' &&
+          (options.customTransformOptions?.environment === 'react-server' ||
+            ((options.customTransformOptions?.environment == null ||
+              options.customTransformOptions?.environment === 'node') &&
+              !sourceFacts.hasActionableClientDirective)))
+      )
+    ) {
+      return 'expo-directive';
+    }
   }
   if (!input.isDefaultExpoTransformer) return 'custom-babel-transformer';
   if (input.hasNonDefaultBabelConfig) return 'non-default-babel-config';
   if (options.type === 'asset') return 'asset';
   if (!isSupportedJavaScriptSource(filename)) return 'unsupported-source-extension';
+  const directive = sourceFacts.directive;
+  if (
+    directive &&
+    !(
+      (directive === 'client' &&
+        (options.customTransformOptions?.environment == null ||
+          (options.customTransformOptions?.environment === 'node' &&
+            !sourceFacts.hasActionableClientDirective) ||
+          options.customTransformOptions?.environment === 'react-server')) ||
+      directive === 'dom' ||
+      directive === 'server'
+    )
+  ) {
+    return 'expo-directive';
+  }
   if (source.includes('worklet') && WORKLET_DIRECTIVE.test(source)) return 'worklets';
   if (mayAutoWorkletize(source)) {
     return 'worklets-candidate';
