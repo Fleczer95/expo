@@ -3,7 +3,12 @@
 const fs = require('fs');
 const path = require('path');
 
-const { dumpModuleManifest, emitDirectPackage, headersStandInsOf } = require('../direct');
+const {
+  dumpModuleManifest,
+  emitDirectPackage,
+  headersStandInsOf,
+  settingsPackagesOf,
+} = require('../direct');
 const { makeTempDir, removeTempDirs } = require('./helpers');
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
@@ -55,6 +60,11 @@ const DIRECT_MANIFESTS = [
   ['expo-mail-composer', 'ExpoMailComposer', CORE_ONLY],
   ['expo-mesh-gradient', 'ExpoMeshGradient', CORE_ONLY],
   ['expo-network', 'ExpoNetwork', CORE_ONLY],
+  [
+    'expo-observe',
+    'ExpoObserve',
+    ['ExpoModulesCoreHeaders', 'EASClientHeaders', 'EXUpdatesInterfaceHeaders'],
+  ],
   ['expo-print', 'ExpoPrint', CORE_ONLY],
   ['expo-secure-store', 'ExpoSecureStore', CORE_ONLY],
   ['expo-sensors', 'ExpoSensors', CORE_ONLY],
@@ -65,6 +75,8 @@ const DIRECT_MANIFESTS = [
   ['expo-symbols', 'ExpoSymbols', CORE_ONLY],
   ['expo-web-browser', 'ExpoWebBrowser', CORE_ONLY],
 ];
+
+const SETTINGS_PACKAGES_OF = { 'expo-observe': ['ExpoObserveSettings'] };
 
 // expo-dev-menu-interface depends on nothing, so the plugin builds it through the generated
 // manifest, not the direct path.
@@ -84,6 +96,8 @@ it.each(DIRECT_MANIFESTS)(
 
     const { manifest } = dumpModuleManifest(moduleRoot, packageName);
     expect(headersStandInsOf(manifest)).toEqual(standIns);
+    const settingsPackages = settingsPackagesOf(manifest);
+    expect(settingsPackages).toEqual(SETTINGS_PACKAGES_OF[packageName] ?? []);
 
     const outDir = path.join(tmp, 'out');
     const headersXCFrameworks = Object.fromEntries(
@@ -106,6 +120,14 @@ it.each(DIRECT_MANIFESTS)(
       headersXCFrameworks,
       jsiHeadersPkgPath: path.join(outDir, 'ExpoModulesJSIHeaders'),
       macrosPackageRoot,
+      settingsPackages,
+      settingsInputs: {
+        env: {},
+        podfileProperties: {},
+        autolinkedPackages: new Set([packageName]),
+        packageVersion: () => '1.0.0',
+        moduleVersion: () => '1.0.0',
+      },
       manifest,
     });
 
@@ -116,6 +138,9 @@ it.each(DIRECT_MANIFESTS)(
     expect(ok.packageDep).toEqual({ name: swiftPackageName, path: link });
     expect(ok.productDeps).toEqual([{ name: productName, package: swiftPackageName }]);
     expect(fs.realpathSync(link)).toBe(fs.realpathSync(moduleRoot));
+    for (const name of settingsPackages) {
+      expect(fs.existsSync(path.join(outDir, 'direct', name, 'Package.swift'))).toBe(true);
+    }
   },
   60_000
 );

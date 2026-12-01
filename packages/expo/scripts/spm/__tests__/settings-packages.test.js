@@ -1,5 +1,7 @@
 'use strict';
 
+const { spmUpdateCommand } = require('../commands');
+const { isPluginError } = require('../diagnostics');
 const {
   SETTINGS_PACKAGES,
   settingsPackageFiles,
@@ -98,8 +100,8 @@ public let HOST: String = "localhost"
     );
   });
 
-  // The shape a future ExpoObserveSettings needs: version strings, and a build id that is
-  // left out when its environment variable is unset.
+  // The shape ExpoObserveSettings needs: version strings, and a build id that is left out when
+  // its environment variable is unset.
   it('serves four String constants with one left out', () => {
     const env = { EAS_BUILD_ID: undefined };
     expect(
@@ -117,6 +119,244 @@ public let REACT_NATIVE_VERSION: String = "0.88.0"
 public let EXPO_SDK_VERSION: String = "56.0.0"
 public let EXPO_OBSERVE_VERSION: String = "1.0.0"
 `);
+  });
+
+  describe('with C macros', () => {
+    const files = settingsPackageFiles({
+      name: 'ExampleSettings',
+      constants: [
+        { name: 'VERSION', type: 'String', value: '1.2.3-beta.1+7', macro: 'EXAMPLE_VERSION' },
+        { name: 'enabled', type: 'Bool', value: true },
+        { name: 'MISSING', type: 'String', value: undefined, macro: 'EXAMPLE_MISSING' },
+      ],
+    });
+
+    it('adds a C target to the product, with a source file and a public header', () => {
+      expect(Object.keys(files).sort()).toEqual([
+        'Package.swift',
+        'Sources/ExampleSettings/ExampleSettings.swift',
+        'Sources/ExampleSettingsC/ExampleSettingsC.c',
+        'Sources/ExampleSettingsC/include/ExampleSettings/ExampleSettings.h',
+      ]);
+      expect(files['Package.swift']).toBe(`// swift-tools-version: 6.0
+${HEADER}import PackageDescription
+
+let package = Package(
+    name: "ExampleSettings",
+    products: [
+        .library(name: "ExampleSettings", targets: ["ExampleSettings", "ExampleSettingsC"]),
+    ],
+    targets: [
+        .target(name: "ExampleSettings"),
+        .target(name: "ExampleSettingsC"),
+    ]
+)
+`);
+    });
+
+    const header = (value) =>
+      settingsPackageFiles({
+        name: 'ExampleSettings',
+        constants: [
+          {
+            name: 'ID',
+            type: 'String',
+            value,
+            macro: 'EXAMPLE_ID',
+            source: 'the EXAMPLE_ID environment variable',
+          },
+        ],
+      })['Sources/ExampleSettingsC/include/ExampleSettings/ExampleSettings.h'];
+
+    // A raw-token value would be macro-expanded where a source reads it: `__LINE__` becomes a
+    // line number. A string literal is not expanded.
+    it('defines each macro constant as a C string literal, leaving out a missing one', () => {
+      expect(files['Sources/ExampleSettingsC/include/ExampleSettings/ExampleSettings.h']).toBe(
+        `${HEADER}
+#pragma once
+
+#define EXAMPLE_VERSION "1.2.3-beta.1+7"
+`
+      );
+    });
+
+    it.each([['1.0 beta'], ["a'b"], ['a,b'], ['a//b'], ['a/*b'], ['ci/__LINE__'], ['YES'], ['']])(
+      'defines a macro value %j as it is',
+      (value) => {
+        expect(header(value)).toContain(`#define EXAMPLE_ID "${value}"\n`);
+      }
+    );
+
+    it('escapes quotes and backslashes in a macro value, as in the Swift constant', () => {
+      const files = settingsPackageFiles({
+        name: 'ExampleSettings',
+        constants: [{ name: 'ID', type: 'String', value: 'a"b\\c', macro: 'EXAMPLE_ID' }],
+      });
+      expect(files['Sources/ExampleSettingsC/include/ExampleSettings/ExampleSettings.h']).toContain(
+        '#define EXAMPLE_ID "a\\"b\\\\c"\n'
+      );
+      expect(files['Sources/ExampleSettings/ExampleSettings.swift']).toContain(
+        'public let ID: String = "a\\"b\\\\c"\n'
+      );
+    });
+
+    // Under a strict C standard, such as -std=c17, the preprocessor replaces a trigraph before it
+    // reads the string: `??/` is a backslash. Swift has no trigraphs, and no `\?` escape.
+    it.each([
+      ['a trigraph', 'a??=b', 'a?\\?=b'],
+      ['a run of question marks', 'a???/b', 'a?\\?\\?/b'],
+    ])('escapes %s in a macro value, but not in the Swift constant', (_, value, escaped) => {
+      const files = settingsPackageFiles({
+        name: 'ExampleSettings',
+        constants: [{ name: 'ID', type: 'String', value, macro: 'EXAMPLE_ID' }],
+      });
+      expect(files['Sources/ExampleSettingsC/include/ExampleSettings/ExampleSettings.h']).toContain(
+        `#define EXAMPLE_ID "${escaped}"\n`
+      );
+      expect(files['Sources/ExampleSettings/ExampleSettings.swift']).toContain(
+        `public let ID: String = "${value}"\n`
+      );
+    });
+
+    it.each([['a\nb'], ['a\rb'], ['a\tb'], ['a\u0000b'], ['a\u007fb'], ['a\u0085b']])(
+      'fails the sync on a macro value %j with a control character',
+      (value) => {
+        let thrown;
+        try {
+          header(value);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(isPluginError(thrown)).toBe(true);
+        expect(thrown.message).toContain(
+          `ExampleSettings cannot define C macro EXAMPLE_ID as ${JSON.stringify(value)}, the value of the EXAMPLE_ID environment variable, because it has a control character.`
+        );
+        expect(thrown.message).toContain(
+          'Remove the control character from the EXAMPLE_ID environment variable.'
+        );
+        expect(thrown.message).toContain(spmUpdateCommand());
+      }
+    );
+
+    it.each([
+      ['a Bool', { type: 'Bool', value: true }],
+      ['a debugOnly String', { type: 'String', value: 'x', debugOnly: true }],
+    ])('fails on a macro of %s', (_, constant) => {
+      expect(() =>
+        settingsPackageFiles({
+          name: 'ExampleSettings',
+          constants: [{ name: 'ID', macro: 'EXAMPLE_ID', ...constant }],
+        })
+      ).toThrow('ID of ExampleSettings can be a C macro only as a String in every build.');
+    });
+  });
+});
+
+describe('ExpoObserveSettings', () => {
+  const versions = { 'expo-observe': '7.0.1', 'react-native': '0.88.0', expo: '58.0.0' };
+  const files = (env = {}, versionOf = versions) =>
+    settingsPackageFiles({
+      name: 'ExpoObserveSettings',
+      constants: SETTINGS_PACKAGES.ExpoObserveSettings.constants({
+        env,
+        podfileProperties: {},
+        autolinkedPackages: new Set(['expo-observe']),
+        packageVersion: (packageName) => versionOf[packageName],
+        moduleVersion: (packageName) => versionOf[packageName],
+      }),
+    });
+  const thrownBy = (fn) => {
+    try {
+      fn();
+    } catch (error) {
+      return error;
+    }
+    return null;
+  };
+  const swift = (env) => files(env)['Sources/ExpoObserveSettings/ExpoObserveSettings.swift'];
+  const header = (env, versionOf) =>
+    files(env, versionOf)[
+      'Sources/ExpoObserveSettingsC/include/ExpoObserveSettings/ExpoObserveSettings.h'
+    ];
+
+  it('belongs to expo-observe', () => {
+    expect(SETTINGS_PACKAGES.ExpoObserveSettings.packageName).toBe('expo-observe');
+  });
+
+  it('holds the versions ExpoObserve.podspec defines, in Swift and as C macros', () => {
+    expect(swift()).toBe(`${HEADER}
+public let EXPO_OBSERVE_VERSION: String = "7.0.1"
+public let REACT_NATIVE_VERSION: String = "0.88.0"
+public let EXPO_SDK_VERSION: String = "58.0.0"
+`);
+    expect(header()).toBe(`${HEADER}
+#pragma once
+
+#define EXPO_OBSERVE_VERSION "7.0.1"
+#define REACT_NATIVE_VERSION "0.88.0"
+#define EXPO_SDK_VERSION "58.0.0"
+`);
+  });
+
+  it('holds the EAS build id from EAS_BUILD_ID, as EXPO_EAS_BUILD_ID in C', () => {
+    const env = { EAS_BUILD_ID: '4f0c9a5e-2b1d-4c7e-9a3f-0d8e6b5c1a27' };
+    expect(swift(env)).toContain(
+      'public let EAS_BUILD_ID: String = "4f0c9a5e-2b1d-4c7e-9a3f-0d8e6b5c1a27"\n'
+    );
+    expect(header(env)).toContain(
+      '#define EXPO_EAS_BUILD_ID "4f0c9a5e-2b1d-4c7e-9a3f-0d8e6b5c1a27"\n'
+    );
+  });
+
+  it.each([
+    ['a predefined macro name', 'ci/__LINE__', '"ci/__LINE__"'],
+    ['a quote and a backslash', 'ci"4\\2', '"ci\\"4\\\\2"'],
+  ])('holds an EAS build id with %s as the same string in Swift and C', (_, id, literal) => {
+    expect(header({ EAS_BUILD_ID: id })).toContain(`#define EXPO_EAS_BUILD_ID ${literal}\n`);
+    expect(swift({ EAS_BUILD_ID: id })).toContain(`public let EAS_BUILD_ID: String = ${literal}\n`);
+  });
+
+  it('holds an EAS build id with a trigraph as the same string in Swift and C', () => {
+    const env = { EAS_BUILD_ID: 'ci??/n' };
+    expect(header(env)).toContain('#define EXPO_EAS_BUILD_ID "ci?\\?/n"\n');
+    expect(swift(env)).toContain('public let EAS_BUILD_ID: String = "ci??/n"\n');
+  });
+
+  it('holds a prerelease version with a macro name in it as it is', () => {
+    expect(header({}, { ...versions, 'react-native': '1.2.3-YES' })).toContain(
+      '#define REACT_NATIVE_VERSION "1.2.3-YES"\n'
+    );
+  });
+
+  it('fails the sync on an EAS_BUILD_ID with a line break, naming the environment variable', () => {
+    const thrown = thrownBy(() => files({ EAS_BUILD_ID: 'build-1\n' }));
+    expect(isPluginError(thrown)).toBe(true);
+    expect(thrown.message).toContain(
+      'ExpoObserveSettings cannot define C macro EXPO_EAS_BUILD_ID as "build-1\\n", the value of the EAS_BUILD_ID environment variable, because it has a control character.'
+    );
+    expect(thrown.message).toContain(
+      'Remove the control character from the EAS_BUILD_ID environment variable.'
+    );
+    expect(thrown.message).toContain(spmUpdateCommand());
+  });
+
+  it('fails the sync on a version with a control character, naming its package.json', () => {
+    const thrown = thrownBy(() => files({}, { ...versions, expo: '58.0.0\t' }));
+    expect(isPluginError(thrown)).toBe(true);
+    expect(thrown.message).toContain(
+      'ExpoObserveSettings cannot define C macro EXPO_SDK_VERSION as "58.0.0\\t", the value of the "version" in the package.json of expo, because it has a control character.'
+    );
+    expect(thrown.message).toContain(
+      'Remove the control character from the "version" in the package.json of expo.'
+    );
+  });
+
+  it.each([
+    ['unset', {}],
+    ['empty', { EAS_BUILD_ID: '' }],
+  ])('leaves the EAS build id out when EAS_BUILD_ID is %s', (_, env) => {
+    expect(swift(env)).not.toContain('EAS_BUILD_ID');
+    expect(header(env)).not.toContain('EAS_BUILD_ID');
   });
 });
 
