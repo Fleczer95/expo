@@ -164,9 +164,13 @@ and runs its `scripts/create-updates-resources-ios.sh` with
 the resources too. React Native writes the phase at `spm add` and `spm update`,
 so a change to that setting needs `spm update`.
 
-The script in `expo-updates` does not read `EX_UPDATES_ALLOW_NON_PODS` yet, so
-the phase has no effect until `expo-updates` adds that check, as
-`expo-constants` does in `get-app-config-ios.sh`.
+The phase sets `EX_UPDATES_RESOURCES_DEST` to the app's resources folder, so
+the script writes `EXUpdates.bundle` into the app bundle.
+
+To turn the phase off, set `"expo.updates.createUpdatesResources": "false"` in
+`ios/Podfile.properties.json`. It matches the Podfile global
+`$expo_updates_create_updates_resources` that CocoaPods apps use. Run
+`spm update` after a change.
 
 ## Unsupported modules
 
