@@ -109,15 +109,23 @@ function classifyUnsupported({ pending, coreAvailable }) {
   if (!coreAvailable) {
     return [{ reason: 'core-unavailable', pods: pending.map((p) => p.podName) }];
   }
-  return pending.map(({ refusals, buildFromSourceEntry, precompiledIncomplete, ...subject }) => {
-    if (buildFromSourceEntry == null) return { ...subject, ...mostSpecific(refusals) };
-    // The artifact exists; buildFromSource is why it was not linked.
-    const cause = mostSpecific(refusals.filter((r) => r.reason !== 'prebuild-available'));
-    const reason = precompiledIncomplete
-      ? 'build-from-source-fallback-incomplete'
-      : 'build-from-source-unsupported';
-    return { ...subject, reason, buildFromSourceEntry, cause };
-  });
+  return pending.map(
+    ({
+      refusals,
+      buildFromSourceEntry,
+      buildFromSourceAddedBecause,
+      precompiledIncomplete,
+      ...subject
+    }) => {
+      if (buildFromSourceEntry == null) return { ...subject, ...mostSpecific(refusals) };
+      // The artifact exists; buildFromSource is why it was not linked.
+      const cause = mostSpecific(refusals.filter((r) => r.reason !== 'prebuild-available'));
+      const reason = precompiledIncomplete
+        ? 'build-from-source-fallback-incomplete'
+        : 'build-from-source-unsupported';
+      return { ...subject, reason, buildFromSourceEntry, buildFromSourceAddedBecause, cause };
+    }
+  );
 }
 
 function mostSpecific(refusals) {
@@ -305,13 +313,23 @@ function renderBuildFromSourceUnsupported({
   packageName,
   moduleRoot,
   buildFromSourceEntry,
+  buildFromSourceAddedBecause,
   cause,
 }) {
+  const blocker =
+    SOURCE_BUILD_BLOCKERS[cause.reason]?.(cause) ??
+    `The plugin found no way to build it from source with Swift Package Manager (reason: ${cause.reason}).`;
+  if (buildFromSourceAddedBecause != null) {
+    return renderBlock(
+      `error: Expo module "${packageName}" (pod ${podName}) must be built from source because ${buildFromSourceAddedBecause}, but Swift Package Manager cannot build it from source.`,
+      [blocker],
+      moduleRoot
+    );
+  }
   return renderBlock(
     `error: Expo module "${packageName}" (pod ${podName}) is listed in buildFromSource, but Swift Package Manager cannot build it from source.`,
     [
-      SOURCE_BUILD_BLOCKERS[cause.reason]?.(cause) ??
-        `The plugin found no way to build it from source with Swift Package Manager (reason: ${cause.reason}).`,
+      blocker,
       `Remove "${buildFromSourceEntry}" from ${BUILD_FROM_SOURCE_OPTION}, or narrow it so it no longer matches ${podName} or ${packageName}. The module's precompiled XCFramework is then used. ${rerunSpmUpdate()}`,
     ],
     moduleRoot
