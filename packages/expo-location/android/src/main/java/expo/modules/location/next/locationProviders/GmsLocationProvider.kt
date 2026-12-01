@@ -94,11 +94,11 @@ class GmsLocationProvider(
     } ?: ProviderResult.Unavailable
   }
 
-  override fun watchPosition(): ProviderResult<PositionUpdatesSession> {
+  override fun watchPosition(): ProviderResult<PositionUpdatesSource> {
     if (!isServiceAvailable()) {
       return ProviderResult.Unsupported
     }
-    return ProviderResult.Available(GmsPositionUpdatesSession(fusedLocationProvider))
+    return ProviderResult.Available(GmsPositionUpdatesSource(fusedLocationProvider))
   }
 
   override suspend fun enableLocationServices(activity: Activity): ProviderResult<EnableLocationServicesResult> {
@@ -150,9 +150,9 @@ class GmsLocationProvider(
   }
 }
 
-private class GmsPositionUpdatesSession(
+private class GmsPositionUpdatesSource(
   private val fusedLocationProvider: FusedLocationProviderClient
-) : PositionUpdatesSession {
+) : PositionUpdatesSource {
   @Volatile
   private var callback: LocationCallback? = null
 
