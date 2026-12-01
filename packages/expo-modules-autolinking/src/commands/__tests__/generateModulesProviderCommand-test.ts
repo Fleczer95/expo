@@ -1,7 +1,19 @@
+import commander from 'commander';
 import { vol } from 'memfs';
 
+import { findModulesAsync } from '../../autolinking/findModules';
+import { generateModulesProviderAsync } from '../../autolinking/generatePackageList';
+import { resolveModulesAsync } from '../../autolinking/resolveModules';
+import { PodfilePropertiesError } from '../../platforms/apple/podfileProperties';
 import type { ModuleDescriptorIos, SearchResults } from '../../types';
-import { findPackagesMissingScannedModules } from '../generateModulesProviderCommand';
+import {
+  findPackagesMissingScannedModules,
+  generateModulesProviderCommand,
+} from '../generateModulesProviderCommand';
+
+jest.mock('../../autolinking/findModules');
+jest.mock('../../autolinking/generatePackageList');
+jest.mock('../../autolinking/resolveModules');
 
 function descriptor(partial: Partial<ModuleDescriptorIos>): ModuleDescriptorIos {
   return {
@@ -126,5 +138,41 @@ describe(findPackagesMissingScannedModules, () => {
     expect(
       findPackagesMissingScannedModules([], [descriptor({})], false, searchResultsFor({}))
     ).toEqual([]);
+  });
+});
+
+describe('generate-modules-provider --strict-podfile-properties', () => {
+  function runGenerate(...args: string[]) {
+    const cli = new commander.Command() as commander.CommanderStatic;
+    generateModulesProviderCommand(cli);
+    return cli.parseAsync(
+      [
+        'generate-modules-provider',
+        '--project-root',
+        '/app/ios',
+        '--target',
+        '/app/ios/ExpoModulesProvider.swift',
+        '--podfile-properties-file-path',
+        '/app/ios/Podfile.properties.json',
+        ...args,
+      ],
+      { from: 'user' }
+    );
+  }
+
+  beforeEach(() => {
+    jest.mocked(findModulesAsync).mockResolvedValue({});
+    jest.mocked(resolveModulesAsync).mockResolvedValue([]);
+    vol.fromJSON({
+      '/app/package.json': '{"name": "app"}',
+      '/app/ios/Podfile.properties.json': '{"expo.jsEngine": }',
+    });
+  });
+
+  it('rejects a broken Podfile properties file when the flag is given', async () => {
+    await expect(runGenerate('--strict-podfile-properties')).rejects.toThrow(
+      PodfilePropertiesError
+    );
+    expect(generateModulesProviderAsync).not.toHaveBeenCalled();
   });
 });

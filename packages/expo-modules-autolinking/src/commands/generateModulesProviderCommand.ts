@@ -1,11 +1,11 @@
 import type commander from 'commander';
 import { Option } from 'commander';
-import fs from 'fs';
 
 import { findModulesAsync } from '../autolinking/findModules';
 import { generateModulesProviderAsync } from '../autolinking/generatePackageList';
 import { resolveModulesAsync } from '../autolinking/resolveModules';
 import { hasModuleAnnotations } from '../platforms/apple/moduleScanner';
+import { readPodfileProperties } from '../platforms/apple/podfileProperties';
 import type { SearchResults, SupportedPlatform } from '../types';
 import type { AutolinkingCommonArguments } from './autolinkingOptions';
 import { createAutolinkingOptionsLoader, registerAutolinkingArguments } from './autolinkingOptions';
@@ -14,6 +14,7 @@ interface GenerateModulesProviderArguments extends AutolinkingCommonArguments {
   target: string;
   targetName?: string;
   podfilePropertiesFilePath: string;
+  strictPodfileProperties?: boolean;
   entitlement?: string;
   packages?: string[] | null;
   targetPlatform?: SupportedPlatform;
@@ -83,6 +84,12 @@ export function generateModulesProviderCommand(cli: commander.CommanderStatic) {
     )
     .option('--app-root <path>', 'Path to the app root directory.')
     .option('--podfile-properties-file-path <path>', 'Path to the Podfile properties file.')
+    .option(
+      '--strict-podfile-properties',
+      'Stop with an error when the Podfile properties file cannot be read, instead of treating it as empty.',
+      () => true,
+      false
+    )
     .action(
       async (searchPaths: string[] | null, commandArguments: GenerateModulesProviderArguments) => {
         const platform = commandArguments.platform ?? 'apple';
@@ -121,12 +128,10 @@ export function generateModulesProviderCommand(cli: commander.CommanderStatic) {
           expoModulesSearchResults
         );
 
-        const podfileProperties: PartialPodfileProperties = await fs.promises
-          .readFile(commandArguments.podfilePropertiesFilePath, {
-            encoding: 'utf8',
-          })
-          .then((file) => JSON.parse(file))
-          .catch(() => ({}));
+        const podfileProperties = readPodfileProperties(
+          commandArguments.podfilePropertiesFilePath,
+          { strict: commandArguments.strictPodfileProperties }
+        ) as PartialPodfileProperties;
 
         const watchedDirectories = JSON.parse(
           podfileProperties['expo.inlineModules.watchedDirectories'] ?? '[]'
