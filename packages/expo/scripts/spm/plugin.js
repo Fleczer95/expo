@@ -46,6 +46,7 @@ const {
   autolinkConditionKey,
   autolinkConditionLabel,
   autolinkConditionMet,
+  selectSpmPackages,
 } = require('./autolink-gate');
 const { resolveExpoModules, generateModulesProvider } = require('./cli');
 const {
@@ -637,8 +638,11 @@ function emitSourceModule(identity, hasManifest, emitContext, dumpManifest) {
     return { refusal: { reason: 'needs-manifest-for-linkage', ...podspec.linkage } };
   }
   if (!sources.hasSources) return null;
+  const linkedSpmPackages = selectSpmPackages(spmPackages, emitContext.podfileProperties).map(
+    ({ pkg }) => pkg
+  );
   return emitPureSwiftSourcePackage(
-    { moduleRoot, product: podName, iosDeploymentTarget, spmPackages, sources },
+    { moduleRoot, product: podName, iosDeploymentTarget, spmPackages: linkedSpmPackages, sources },
     emitContext
   );
 }
@@ -869,11 +873,22 @@ function linkPasses(
   // RN takes them in the same flat array. They join before the interface tree is
   // built, so source modules compile against their headers too.
   const dependencyFrameworks = resolveSpmDependencyFrameworks(
-    precompiled.map(({ identity: { podName, moduleRoot, spmPackages } }) => ({
-      podName,
-      moduleRoot,
-      spmDependencies: spmPackages.map((pkg) => pkg.productName),
-    }))
+    precompiled.map(({ identity: { podName, moduleRoot, spmPackages } }) => {
+      const linked = selectSpmPackages(spmPackages, autolinkGate.podfileProperties);
+      return {
+        podName,
+        moduleRoot,
+        spmDependencies: linked.map(({ pkg }) => pkg.productName),
+        spmDependenciesWithVariants: linked
+          .filter(({ pkg }) => pkg.variants?.length > 0)
+          .map(({ pkg }) => pkg.productName),
+        spmDependencyVariants: Object.fromEntries(
+          linked
+            .filter(({ variant }) => variant != null)
+            .map(({ pkg, variant }) => [pkg.productName, variant.name])
+        ),
+      };
+    })
   );
   const flavoredFrameworks = [...precompiled.map((r) => r.framework), ...dependencyFrameworks].sort(
     (a, b) => byteOrder(a.id, b.id)
@@ -899,6 +914,7 @@ function linkPasses(
     const resolvedHeadersXCFrameworks = new Map();
     const emitContext = {
       ...sourceContext,
+      podfileProperties: autolinkGate.podfileProperties,
       frameworkSearchPath,
       minimumIosDeploymentTarget: core.iosDeploymentTarget,
       satisfiedDependencies,
@@ -1370,7 +1386,8 @@ module.exports = function expoSpmPlugin(context) {
       packageName: identity.packageName,
       spmPackages: spmConfigProduct(identity.moduleRoot, identity.productName)?.spmPackages ?? [],
     })),
-    outDir
+    outDir,
+    { podfileProperties: autolinkGate.podfileProperties }
   );
 
   // ExpoModulesProvider.swift — the module registry. Written to a stable path and

@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { spmUpdateCommand } = require('./commands');
-const { pluginError, rerunSpmUpdate } = require('./diagnostics');
+const { pluginError, rerunSpmUpdate, sharedVariantPackageError } = require('./diagnostics');
 
 const FLAVORS = ['debug', 'release'];
 
@@ -511,11 +511,16 @@ function assertDistinctFlavoredFrameworks(frameworks) {
 }
 
 /**
- * Null when no artifact exists. Each flavor walks all candidates, so a partial monorepo build
- * cannot shadow a complete bundled copy (as precompiled_modules.rb).
+ * Null when no artifact exists for a dependency without a `variant`. A variant is the same product
+ * built with other manifest patches, under `.spm-deps/<depName>-<variant>`. Each flavor walks all
+ * candidates, so a partial monorepo build cannot shadow a complete bundled copy (as
+ * precompiled_modules.rb).
  */
-function resolveSpmDependencyFramework(depName, ownerModuleRoot) {
-  const bases = spmDependencyBaseDirs(depName, ownerModuleRoot);
+function resolveSpmDependencyFramework(depName, ownerModuleRoot, variant) {
+  const bases = spmDependencyBaseDirs(
+    variant == null ? depName : `${depName}-${variant}`,
+    ownerModuleRoot
+  );
   const flavors = {};
   for (const flavor of FLAVORS) {
     const base = bases.find((dir) => isDirectory(path.join(dir, flavor, `${depName}.xcframework`)));
@@ -523,6 +528,13 @@ function resolveSpmDependencyFramework(depName, ownerModuleRoot) {
   }
   const resolved = FLAVORS.filter((flavor) => flavors[flavor] != null);
   if (resolved.length === 0) {
+    if (variant != null) {
+      throw pluginError({
+        what: `${depName} has no XCFramework for its "${variant}" variant.`,
+        why: `The app's Podfile properties select that variant. The default ${depName} would link what those properties turn off, and without ${depName} the app fails at launch with dyld "Library not loaded: @rpath/${depName}.framework/${depName}".`,
+        how: `Build the dependency with the Expo prebuild pipeline, which builds each variant, or install a package that ships it. Searched: ${bases.join(', ')}.`,
+      });
+    }
     return null;
   }
   for (const flavor of FLAVORS) {
@@ -547,11 +559,31 @@ function resolveSpmDependencyFramework(depName, ownerModuleRoot) {
 }
 
 /**
+ * Throws when a dependency that a consumer declares variants of (`spmDependenciesWithVariants`)
+ * is linked by another consumer too: only the owner's choice of variant is linked.
+ */
+function assertVariantDependenciesUnshared(consumers) {
+  const withVariants = new Set(
+    consumers.flatMap(({ spmDependenciesWithVariants = [] }) => spmDependenciesWithVariants)
+  );
+  for (const depName of withVariants) {
+    const podNames = consumers
+      .filter(({ spmDependencies = [] }) => spmDependencies.includes(depName))
+      .map(({ podName }) => podName);
+    if (podNames.length > 1) {
+      throw sharedVariantPackageError(depName, podNames.sort());
+    }
+  }
+}
+
+/**
  * One declaration per linked SwiftPM package; owner = first consumer pod in byte order
- * (CocoaPods' ensure_shared_spm_deps), searched for the bundled copy.
+ * (CocoaPods' ensure_shared_spm_deps), searched for the bundled copy and the variant it selects
+ * (`spmDependencyVariants`, by product name).
  * The two installers must order names identically.
  */
 function resolveSpmDependencyFrameworks(consumers) {
+  assertVariantDependenciesUnshared(consumers);
   const owners = new Map();
   for (const consumer of consumers) {
     for (const depName of consumer.spmDependencies ?? []) {
@@ -563,7 +595,13 @@ function resolveSpmDependencyFrameworks(consumers) {
   }
   return [...owners.keys()]
     .sort()
-    .map((depName) => resolveSpmDependencyFramework(depName, owners.get(depName).moduleRoot))
+    .map((depName) => {
+      const { moduleRoot, spmDependencyVariants = {} } = owners.get(depName);
+      const variant = Object.hasOwn(spmDependencyVariants, depName)
+        ? spmDependencyVariants[depName]
+        : undefined;
+      return resolveSpmDependencyFramework(depName, moduleRoot, variant);
+    })
     .filter((framework) => framework != null);
 }
 
