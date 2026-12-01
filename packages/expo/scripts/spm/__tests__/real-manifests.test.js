@@ -3,7 +3,12 @@
 const fs = require('fs');
 const path = require('path');
 
-const { dumpModuleManifest, emitDirectPackage, headersStandInsOf } = require('../direct');
+const {
+  dumpModuleManifest,
+  emitDirectPackage,
+  headersStandInsOf,
+  rnLibraryPlaceholdersOf,
+} = require('../direct');
 const { makeTempDir, removeTempDirs } = require('./helpers');
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
@@ -56,6 +61,7 @@ const DIRECT_MANIFESTS = [
   ['expo-mesh-gradient', 'ExpoMeshGradient', CORE_ONLY],
   ['expo-network', 'ExpoNetwork', CORE_ONLY],
   ['expo-print', 'ExpoPrint', CORE_ONLY],
+  ['expo-router', 'ExpoRouter', CORE_ONLY, ['RNScreensHeaders']],
   ['expo-secure-store', 'ExpoSecureStore', CORE_ONLY],
   ['expo-sensors', 'ExpoSensors', CORE_ONLY],
   ['expo-sms', 'ExpoSMS', CORE_ONLY],
@@ -77,13 +83,14 @@ const CHECKED_IN_MANIFESTS = [
 // SwiftPM does rather than a recorded dump of them.
 it.each(DIRECT_MANIFESTS)(
   'links the real %s, installed from npm, directly through its checked-in Package.swift',
-  (packageName, productName, standIns) => {
+  (packageName, productName, standIns, placeholders = []) => {
     const tmp = makeTempDir('spm-real-manifest-');
     const moduleRoot = installLikeNpm(packageName, path.join(tmp, 'app'));
     expect(fs.existsSync(path.join(moduleRoot, 'ios', 'Tests'))).toBe(false);
 
     const { manifest } = dumpModuleManifest(moduleRoot, packageName);
     expect(headersStandInsOf(manifest)).toEqual(standIns);
+    expect(rnLibraryPlaceholdersOf(manifest)).toEqual(placeholders);
 
     const outDir = path.join(tmp, 'out');
     const headersXCFrameworks = Object.fromEntries(
@@ -98,6 +105,12 @@ it.each(DIRECT_MANIFESTS)(
       path.join(macrosPackageRoot, 'Package.swift'),
       '// swift-tools-version: 6.2\n'
     );
+    const reactNativeLibsDir = path.join(tmp, 'libs');
+    placeholders.forEach((name) =>
+      fs.mkdirSync(path.join(reactNativeLibsDir, name.replace(/Headers$/, '')), {
+        recursive: true,
+      })
+    );
 
     const { ok } = emitDirectPackage({
       moduleRoot,
@@ -106,8 +119,13 @@ it.each(DIRECT_MANIFESTS)(
       headersXCFrameworks,
       jsiHeadersPkgPath: path.join(outDir, 'ExpoModulesJSIHeaders'),
       macrosPackageRoot,
+      placeholders,
+      reactNativeLibsDir,
       manifest,
     });
+    placeholders.forEach((name) =>
+      expect(fs.existsSync(path.join(outDir, 'direct', name, 'Package.swift'))).toBe(true)
+    );
 
     const swiftPackageName = packageName.startsWith('@')
       ? packageName.slice(1).replace('/', '-')
